@@ -15,6 +15,7 @@ final class BootStats {
     // First boot builds the LaunchServices database and Home Screen layout.
     enum Waiting { PREPARATION, PANEL, FRAME, HOME }
     private long offerAt = -1;
+    private boolean restarting;
 
     synchronized void watchPhone(boolean firstBoot) {
         offerAt = start + (firstBoot ? 180_000 : 60_000);
@@ -30,6 +31,20 @@ final class BootStats {
         if (connected < 0) return Waiting.PANEL;
         return first < 0 ? Waiting.FRAME : Waiting.HOME;
     }
+
+    // A restart may still be in the worker while its replacement is preparing the next boot.
+    synchronized Waiting help(long now) {
+        return restarting ? null : waiting(now);
+    }
+
+    synchronized boolean beginRestart(long now) {
+        Waiting stage = help(now);
+        if (stage == null || stage == Waiting.PREPARATION) return false;
+        restarting = true;
+        return true;
+    }
+
+    synchronized void endRestart() { restarting = false; }
 
     // ikernel takes option/value pairs up to the guest executable (kernel/main.cpp).
     // The only exception is --no-qos-nice, which takes no value.

@@ -18,7 +18,7 @@ final class BootHelp {
     private final Button button;
     private BootStats shown;
     private AlertDialog dialog;
-    private boolean confirming, restarting;
+    private boolean confirming;
 
     BootHelp(Activity a) {
         activity = a;
@@ -52,10 +52,9 @@ final class BootHelp {
 
     // On the activity's foreground frame sample, once a second. No new timer or worker.
     void update() {
-        if (restarting) return;
         BootStats boot = Kernel.stats;
         long now = SystemClock.elapsedRealtime();
-        BootStats.Waiting waiting = boot == null ? null : boot.waiting(now);
+        BootStats.Waiting waiting = boot == null ? null : boot.help(now);
         if (shown != null && (boot != shown || waiting == null)) hide();
         if (waiting == null) return;
         shown = boot;
@@ -71,9 +70,9 @@ final class BootHelp {
     }
 
     private boolean current(BootStats boot) {
-        return boot != null && boot == shown && boot == Kernel.stats && !restarting
+        return boot != null && boot == shown && boot == Kernel.stats
                 && !activity.isFinishing() && !activity.isDestroyed() && !activity.isInPictureInPictureMode()
-                && boot.waiting(SystemClock.elapsedRealtime()) != null;
+                && boot.help(SystemClock.elapsedRealtime()) != null;
     }
 
     private void inspect(BootStats boot) {
@@ -98,14 +97,13 @@ final class BootHelp {
     }
 
     private void restart(BootStats boot) {
-        if (!current(boot)) return;
-        restarting = true;
+        if (!current(boot) || !boot.beginRestart(SystemClock.elapsedRealtime())) return;
         hide();
         Context app = activity.getApplicationContext();
         new Thread(() -> {
             boolean restarted = Kernel.restartWaitingPhone(app, boot);
             activity.runOnUiThread(() -> {
-                restarting = false;
+                boot.endRestart();
                 if (restarted && !activity.isFinishing() && !activity.isDestroyed()) activity.recreate();
             });
         }, "restart waiting phone").start();

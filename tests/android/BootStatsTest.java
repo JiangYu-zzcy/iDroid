@@ -4,8 +4,8 @@ package dev.idroid.panel;
 
 public class BootStatsTest {
     private static void expect(BootStats b, long at, BootStats.Waiting expected) {
-        if (b.waiting(at) != expected)
-            throw new AssertionError("at " + at + " expected " + expected + " got " + b.waiting(at));
+        if (b.help(at) != expected)
+            throw new AssertionError("at " + at + " expected " + expected + " got " + b.help(at));
     }
 
     private static void slowBoot() {
@@ -31,6 +31,15 @@ public class BootStatsTest {
         first.resume(179000, 99);
         expect(first, 180099, null);
         expect(first, 180100, BootStats.Waiting.PANEL);
+        if (!first.beginRestart(180100) || first.beginRestart(180100)) throw new AssertionError();
+        expect(first, 180101, null);
+        BootStats replacement = new BootStats(181000, 0);
+        replacement.watchPhone(false);
+        expect(replacement, 241000, BootStats.Waiting.PREPARATION);
+        if (replacement.beginRestart(241000)) throw new AssertionError("cannot stop preparation");
+        expect(first, 241000, null);
+        first.endRestart();
+        expect(first, 241001, BootStats.Waiting.PANEL);
         first.dismissHelp();
         expect(first, 500000, null);
 
