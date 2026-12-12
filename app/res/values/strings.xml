@@ -281,6 +281,16 @@
     <string name="update_failed">Could not check: %1$s</string>
 
     <string name="diag_title">Boot and display diagnostics</string>
+    <string name="boot_preparing">Preparing iOS · %1$d s</string>
+    <string name="boot_panel">Waiting for the panel · %1$d s</string>
+    <string name="boot_frame">Waiting for a picture · %1$d s</string>
+    <string name="boot_home">Waiting for the Home signal · %1$d s</string>
+    <string name="boot_help">%1$s\nView diagnostics</string>
+    <string name="boot_wait">Keep waiting</string>
+    <string name="boot_hide">Hide tip</string>
+    <string name="boot_restart">Restart iOS</string>
+    <string name="boot_confirm">The first start can take several minutes. A forced restart can lose unsaved work. A summary of this boot will be kept locally in Boot and display diagnostics.</string>
+    <string name="boot_previous">Before the last restart</string>
     <string name="diag_none">No local boot recorded in this app session.</string>
     <string name="diag_ended">Ended</string>
     <string name="diag_host">Available RAM  %1$d / %2$d MiB\nAndroid thermal status  %3$s</string>

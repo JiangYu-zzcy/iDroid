@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
         }
     };
     private Kernel.EndListener end;  // Kernel.onEnd while this activity is the one
+    private BootHelp bootHelp;
     private boolean watch;
     private boolean mac;
     private android.widget.FrameLayout macRoot;
@@ -228,7 +229,10 @@ public final class MainActivity extends Activity {
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
         if (!watch) Installer.recover(this);
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
-        if (device == Device.PHONE) quickActions = new GuestQuickActions(this, panel);
+        if (device == Device.PHONE) {
+            quickActions = new GuestQuickActions(this, panel);
+            bootHelp = new BootHelp(this);
+        }
         if (savedInstanceState == null) handleQuickActions(getIntent());
         UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
     }
@@ -609,6 +613,7 @@ public final class MainActivity extends Activity {
         if (quickActions != null) quickActions.setActive(resumed && !small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
+            if (bootHelp != null) bootHelp.hide();
             panel.cancelTouches();
             if (camera != null) camera.pause();
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -661,6 +666,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         resumed = false;
         returnKey.cancel();
+        if (bootHelp != null) bootHelp.hide();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         if (mic != null) mic.focus(false);
@@ -832,6 +838,7 @@ public final class MainActivity extends Activity {
         @Override
         public void run() {
             panel.sampleFrames();
+            if (bootHelp != null && resumed && !isInPictureInPictureMode()) bootHelp.update();
             float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
             boolean landing = android.os.SystemClock.uptimeMillis() - guestAt < 1500;
             if (!landing && (sentVolume < 0 || Math.abs(v - sentVolume) > 0.5f / maxVolume)) {

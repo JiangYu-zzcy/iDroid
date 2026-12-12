@@ -11,6 +11,26 @@ final class BootStats {
     boolean failed, gpu, serviceGpu;
     Process child;
 
+    // A long boot is a reason to offer help, never to decide the guest has hung.
+    // First boot builds the LaunchServices database and Home Screen layout.
+    enum Waiting { PREPARATION, PANEL, FRAME, HOME }
+    private long offerAt = -1;
+
+    synchronized void watchPhone(boolean firstBoot) {
+        offerAt = start + (firstBoot ? 180_000 : 60_000);
+    }
+
+    synchronized void dismissHelp() {
+        offerAt = -1;
+    }
+
+    synchronized Waiting waiting(long now) {
+        if (offerAt < 0 || now < offerAt || ready >= 0 || ended()) return null;
+        if (launched < 0) return Waiting.PREPARATION;
+        if (connected < 0) return Waiting.PANEL;
+        return first < 0 ? Waiting.FRAME : Waiting.HOME;
+    }
+
     // ikernel takes option/value pairs up to the guest executable (kernel/main.cpp).
     // The only exception is --no-qos-nice, which takes no value.
     static boolean requestsGpu(java.util.List<String> command) {
