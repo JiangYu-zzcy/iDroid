@@ -157,6 +157,9 @@ struct Entry {
 
 constexpr uint32_t kMaxPorts = 1u << 16;
 constexpr uint32_t kMaxNames = 1u << 16;
+// Keep a small prefix when reclaiming reused task tables. The old 4096-entry cutoff kept many
+// pages resident across task slots.
+constexpr uint32_t kRetainTaskNames = 1024;
 constexpr int kRing = 1024;
 
 struct Task {
@@ -168,6 +171,7 @@ struct Task {
   uint32_t registered[3];       // mach_ports_register / PSPA_REGISTERED_PORTS
   uint32_t name_next;
   uint32_t name_hi;             // one past highest name index ever allocated in this task
+  uint32_t rev_hi;              // one past the highest port ID in this task's reverse table
   std::atomic<uint32_t> events; // kevent notifications for this task (shared futex)
   std::atomic<uint32_t> waiters; // watch_main threads currently sleeping on &events
   uint32_t ring[kRing];         // ports whose watcher must be told (by port id), each once
@@ -305,6 +309,7 @@ void remove_rev_task(Port& p, int t) {
 
 void set_rev(int t, uint32_t id, uint32_t idx) {
   rev(t)[id] = idx;
+  if (id + 1 > g->tasks[t].rev_hi) g->tasks[t].rev_hi = id + 1;
   note_rev_task(g->ports[id], t);
 }
 
@@ -1656,10 +1661,13 @@ int new_task(int32_t pid) {
   for (int t = 0; t < kMaxTasks; ++t) {
     Task& tk = g->tasks[t];
     if (tk.used) continue;
-    // Fresh slots come zero-initialized from memfd; reused slots were cleared by
-    // task_destroy(), so only reclaim memfd pages if the prior task grew very large.
-    if (tk.ever_used && tk.name_hi > 4096) {
-      shm::zero(names(t), sizeof(Entry) * tk.name_hi);
+    // Fresh slots start zeroed. task_destroy() clears reused entries. Reclaim the tables
+    // separately because a task can have few names but a high port ID in its reverse table.
+    if (tk.ever_used) {
+      if (tk.name_hi > kRetainTaskNames)
+        shm::zero(names(t), sizeof(Entry) * tk.name_hi);
+      if (tk.rev_hi > kRetainTaskNames)
+        shm::zero(rev(t), sizeof(uint32_t) * tk.rev_hi);
     }
     memset(static_cast<void*>(&tk), 0, sizeof tk);
     tk.used = true;

@@ -3250,7 +3250,7 @@ class Host {
   static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
   std::atomic<uint64_t> presents_not_drawn_{0};
-  FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
+  FrameHint frame_hint_{say, g_verbose};  // Keep performance hints on and timing logs optional.
   enum class CopyState : uint8_t { kPending, kDrawn, kRefused };
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   std::condition_variable copy_changed_;

@@ -268,12 +268,10 @@ Without root, `gpu-host`'s log counts the frames the window sent to the app's la
 (`the display: N frames to the app`), and `adb shell input swipe` drags
 ([docs/gpu/powervr.md](../docs/gpu/powervr.md) says how, on the Pixel 11 Pro).
 
-`gpu-host -v` (the default) logs once a second per client its calls and the GPU's time,
-and each second's frames from the compositor's swap to the window's picture (the frame hint);
-`HOST_FLAGS=--trace` a line per command buffer; `kill -USR1` of the host dumps its rings
-and queues to its log. In the line of calls, `asleep for completions` is no load and no
-stall by itself: the process's completion thread sleeps in that call (`4/0x107`) until a
-command buffer completes, so it takes about a second of every second at any frame rate.
+Add `-v` to `gpu-host` to log call and GPU timings once a second. The log also reports frame
+times. `--trace` logs every command buffer. `kill -USR1` dumps the host's rings and queues.
+When the call summary says `asleep for completions`, the completion thread is waiting for GPU
+work. It is idle during that wait, which can last about a second per second.
 `--no-frame-hint` runs the host with no performance hint session
 (`gpu/host/frame_hint.hpp`), which keeps the CPUs of the host's threads fast while frames run
 long: compare the two on a phone whose governor holds its CPUs slow.
@@ -306,7 +304,8 @@ on its own, `h` in a heap, `b` over a buffer, `l` linear over one, `i` an IOSurf
 
 `--env NAME=VALUE` sets an environment variable before the library is loaded, for the
 library's own diagnostics in a working copy. In the app both go in `files/gpu-host.args`,
-one per line, which replaces the host's `-v` for that boot.
+one per line, which replaces the host's default quiet logging for that boot. Add `-v` to
+`gpu-host.args` for timing details.
 
 ## Finding out what happens
 

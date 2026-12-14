@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <174992783+neonmodder123@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 20:19:25 +0300
+Subject: [PATCH] Use fewer shader compile workers
+
+The pool used every available core, up to four. That left less CPU for iOS and frame work. Use one worker on single-core hosts and two on dual-core hosts so library and pipeline compiles can overlap. On larger hosts, use one fewer worker than available cores, up to four. If the host cannot report its core count, use two workers.
+
+Upstream-Status: Pending
+Signed-off-by: neon <174992783+neonmodder123@users.noreply.github.com>
+---
+ crates/reims-vgpu/src/graphics/compile.rs | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
+index 110e305b7e46dadac5ec3dbcb4ec45a6d427043f..3348bead1faada69dfa65a8fd636df06db8e838c 100644
+--- a/crates/reims-vgpu/src/graphics/compile.rs
++++ b/crates/reims-vgpu/src/graphics/compile.rs
+@@ -444,13 +444,21 @@ pub(crate) struct CompilePool {
+ }
+ 
+ impl CompilePool {
+-    /// A pool of one thread per core the host offers, two at the least and [`MAX_THREADS`] at
+-    /// the most. A thread the host refuses is not started; with none, compiles run where they
+-    /// are handed over. `now` reads the platform's monotonic clock.
++    /// Use one worker on single-core hosts and two on dual-core hosts so library and pipeline
++    /// compiles can overlap. On larger hosts, use one fewer worker than available cores, up to
++    /// [`MAX_THREADS`]. If the host cannot report its core count, use two workers. If a worker
++    /// cannot start, leave it out. Compiles then run on the thread that submitted them. `now`
++    /// reads the platform's monotonic clock.
+     pub(crate) fn new(now: Now) -> CompilePool {
+         let threads = std::thread::available_parallelism()
+-            .map_or(2, |n| n.get())
+-            .clamp(2, MAX_THREADS);
++            .map_or(2, |n| {
++                if n.get() == 1 {
++                    1
++                } else {
++                    n.get().saturating_sub(1).max(2)
++                }
++            })
++            .clamp(1, MAX_THREADS);
+         CompilePool::with_threads(threads, now)
+     }
+ 

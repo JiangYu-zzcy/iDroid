@@ -265,8 +265,27 @@ final class CameraLink implements Closeable {
             h = 1080;
         }
         // Camera2 PREVIEW is bounded by the display and 1080p when paired with maximum YUV.
+        // Cap preview at 720p on devices with about 4 GB of RAM. This cuts the YUV data
+        // Camera2 sends through the HAL and into the guest.
+        boolean lowMemory = lowMemory(context);
+        int maxLongSide = lowMemory ? 1280 : 1920;
+        int maxShortSide = lowMemory ? 720 : 1080;
+        Size selected = selectSize(sizes, Math.min(maxLongSide, Math.max(w, h)),
+                                   Math.min(maxShortSide, Math.min(w, h)));
+        if (selected != null || !lowMemory) return selected;
+        // Some cameras have no YUV mode at or below 720p. Use the usual limit for those cameras.
         return selectSize(sizes, Math.min(1920, Math.max(w, h)),
                           Math.min(1080, Math.min(w, h)));
+    }
+
+    private static boolean lowMemory(Context context) {
+        ActivityManager am = context.getSystemService(ActivityManager.class);
+        if (am == null) return false;
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(info);
+        // Android reports about 3.5 to 3.9 GiB on a 4 GB device. Respect its low-memory warning
+        // on larger devices too.
+        return info.lowMemory || (info.totalMem > 0 && info.totalMem <= 5L * 1024 * 1024 * 1024);
     }
 
     private static boolean constrainedMemory(Context context) {
@@ -528,9 +547,10 @@ final class CameraLink implements Closeable {
         CameraYuv yuv = new CameraYuv(width, height, rotation);
         frame[0] = (byte) tag;
         ByteBuffer header = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
-        // Still capture serializes one frame in flight (sending && tag == 1 returns), so
-        // 2 buffers suffice for the still reader while preview keeps 3 for smooth draining.
-        int maxImages = tag == 1 ? 2 : 3;
+        // Still captures send one image at a time, so two buffers are enough. Preview uses
+        // Camera2's latest-image mode, which needs two buffers to discard stale frames. Use two
+        // on low-memory devices to save one YUV buffer.
+        int maxImages = tag == 1 || lowMemory(activity) ? 2 : 3;
         ImageReader images = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, maxImages);
         images.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
             private boolean sending;

@@ -111,7 +111,10 @@ class FrameHint {
   };
 
   // `say` writes a line of the host's log.
-  explicit FrameHint(void (*say)(const char* fmt, ...)) : say_(say) { defaults(); }
+  explicit FrameHint(void (*say)(const char* fmt, ...), bool log_stats = true)
+      : say_(say), log_stats_(log_stats) {
+    defaults();
+  }
 
   // A test's: the service and the process as `seams` gives them, with `manager` its own.
   FrameHint(void (*say)(const char* fmt, ...), const Seams& seams, void* manager)
@@ -336,6 +339,7 @@ class FrameHint {
   // Once a second while frames are reported: how many, their median and longest time, and
   // the target.
   void note(int64_t now, int64_t actual_ns) {
+    if (!log_stats_) return;
     if (times_.size() < kTimes) times_.push_back(actual_ns);
     if (!since_) since_ = now;
     if (now - since_ < kSecondNs) return;
@@ -349,6 +353,7 @@ class FrameHint {
   }
 
   void (*say_)(const char* fmt, ...);
+  bool log_stats_ = true;
   std::mutex lock_;  // all below
   Seams seams_;
   bool loaded_ = false, refused_ = false;
