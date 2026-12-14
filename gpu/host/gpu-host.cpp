@@ -2157,9 +2157,9 @@ class Host {
         RgfxCbComplete done;
         if (words[1] >= sizeof done) {
           memcpy(&done, const_cast<uint8_t*>(complete + RGFX_RING_HEADER_SIZE + at % data), sizeof done);
-          note_delivery(c, done.gpu_start_ns, done.gpu_end_ns);
         }
         if (g_verbose && words[1] >= sizeof done) {
+          note_delivery(c, done.gpu_start_ns, done.gpu_end_ns);
           note_gpu_time(c, done.gpu_start_ns, done.gpu_end_ns);
           if (g_trace) {
             std::lock_guard<std::mutex> tracing(trace_lock_);
