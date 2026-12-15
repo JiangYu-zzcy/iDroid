@@ -203,6 +203,11 @@ int audio_open(bool cloexec);
 // changes. The app reads them from a socket beside the root (g_volume_socket).
 inline constexpr char kVolumeDevice[] = "/dev/idroid-volume";
 inline constexpr uint32_t kVolumeMagic = 0x4C564449;  // 'IDVL'
+// The same record, marked: the level kept while the app was away, sent to a link that comes
+// back. The app answers whose volume is newer before it reads one, and a marked record is
+// that answer's replay, to drop when the phone's was changed outside. A level of iOS's own
+// is never marked.
+inline constexpr uint32_t kVolumeReplayMagic = 0x52564449;  // 'IDVR'
 extern const char* g_volume_socket;
 int volume_open(bool cloexec);
 void volume_before_fork();

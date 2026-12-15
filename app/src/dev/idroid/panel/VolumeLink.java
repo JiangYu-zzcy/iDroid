@@ -18,15 +18,17 @@ import java.util.concurrent.LinkedBlockingQueue;
  */
 final class VolumeLink {
     private static final int MAGIC = 0x4C564449;  // 'IDVL'
+    private static final int REPLAY = 0x52564449;  // 'IDVR': the level from before the link went
 
     interface Listener {
-        /** iOS's volume, 0..1. */
-        void onVolume(float volume);
+        /** iOS's volume, 0..1, and whether it is a replay of the level from before the link
+         *  went (which is not an update: it may be older than the phone's own). */
+        void onVolume(float volume, boolean replay);
     }
 
     private final String path;  // ikernel's socket, in this app's files directory
     private final Listener listener;
-    private final Runnable onConnected;  // optional initial host-to-guest sync after connect
+    private final Runnable onConnected;  // optional: the answer said before a record is read
     private final LinkedBlockingQueue<Float> outgoing = new LinkedBlockingQueue<>();
     private volatile boolean running = true;
     private volatile LocalSocket socket;
@@ -81,7 +83,10 @@ final class VolumeLink {
                 while (running) {
                     in.readFully(record);
                     java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(record).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-                    if (b.getInt() == MAGIC) listener.onVolume(b.getFloat());
+                    int magic = b.getInt();
+                    float volume = b.getFloat();
+                    if (magic == MAGIC) listener.onVolume(volume, false);
+                    else if (magic == REPLAY) listener.onVolume(volume, true);
                 }
             } catch (IOException e) {
                 // Not up yet, or gone: try again.

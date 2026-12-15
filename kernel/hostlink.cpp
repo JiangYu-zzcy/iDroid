@@ -1013,8 +1013,15 @@ void* volume_main(void* arg) {
           have_pending = false;  // what the last client could not take is not this one's
           have_in = 0;
           fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-          // What iOS has now: a link that comes back must not wait for a change.
-          if (have_last) send(client, last, sizeof last, MSG_DONTWAIT | MSG_NOSIGNAL);
+          // What iOS has now: a link that comes back must not wait for a change. Marked as
+          // the replay, for the app to drop it if the phone's volume is the newer one.
+          if (have_last) {
+            uint8_t replay[8];
+            memcpy(replay, &kVolumeReplayMagic, sizeof kVolumeReplayMagic);
+            memcpy(replay + sizeof kVolumeReplayMagic, last + sizeof kVolumeReplayMagic,
+                   sizeof replay - sizeof kVolumeReplayMagic);
+            send(client, replay, sizeof replay, MSG_DONTWAIT | MSG_NOSIGNAL);
+          }
         }
       }
     }
@@ -1054,7 +1061,13 @@ void* volume_main(void* arg) {
           uint32_t magic;
           memcpy(&magic, inrec, 4);
           // A volume the phone set goes to the guest, which applies it to iOS's own.
-          if (magic == kVolumeMagic) send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
+          if (magic == kVolumeMagic) {
+            send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
+            // The guest applies it: what a link that comes back is told is this, not the
+            // level from before the phone set its own.
+            memcpy(last, inrec, sizeof last);
+            have_last = true;
+          }
           have_in = 0;
         }
       } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {

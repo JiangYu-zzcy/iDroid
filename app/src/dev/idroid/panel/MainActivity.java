@@ -36,8 +36,13 @@ public final class MainActivity extends Activity {
     private android.media.AudioManager audio;
     private int maxVolume;
     private float guestVolume = -1;  // iOS's, the last said
-    private volatile float sentVolume = -1;   // what the phone last told the guest
+    // What the phone last told iOS. Kept on disk: an app that starts again has no link that
+    // went, and the phone's volume may have moved while it was not applying iOS's.
+    private volatile float sentVolume = -1;
     private volatile long guestAt;   // when iOS's last came
+    private volatile int volumeAtHide = -1;  // the phone's media step when iDroid went behind
+    private volatile boolean linkDecided;  // this link's answer to whose volume is newer is in
+    private volatile boolean muteReplay;  // the answer's: the level from before it is not applied
     private PanelView panel;
     private GuestQuickActions quickActions;
     private HomeReady homeReady;
@@ -187,6 +192,7 @@ public final class MainActivity extends Activity {
 
         audio = getSystemService(android.media.AudioManager.class);
         maxVolume = Math.max(1, audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
+        sentVolume = getSharedPreferences("volume", MODE_PRIVATE).getFloat("sent", -1);
         Device device = Device.current(this);
         watch = device == Device.WATCH;
         mac = device == Device.MAC;
@@ -784,7 +790,8 @@ public final class MainActivity extends Activity {
         if (!isInPictureInPictureMode()) openCameraLink();
         haptics = HapticLink.open(this, startSound::outputLatencyMs);
         volume = new VolumeLink(new java.io.File(Kernel.home(this), "volume.sock").getPath(),
-                this::onGuestVolume, mac ? this::syncMacVolume : null);
+                this::onGuestVolume, mac ? this::syncMacVolume : this::decideReturn);
+        linkDecided = false;  // the answer comes with this connection, before one of its records
         volume.start();
         // Android remembers each output's volume. On iOS, let volumePoll report
         // the new level instead of copying the speaker level to a headset.
@@ -847,8 +854,15 @@ public final class MainActivity extends Activity {
             if (bootHelp != null && resumed && !isInPictureInPictureMode()) bootHelp.update();
             float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
             boolean landing = android.os.SystemClock.uptimeMillis() - guestAt < 1500;
-            if (!landing && (sentVolume < 0 || Math.abs(v - sentVolume) > 0.5f / maxVolume)) {
+            // Not before the answer to whose volume is newer: until then the phone's step is
+            // not the one iOS is to get.
+            if (linkDecided && volumeAtHide < 0 && !landing
+                    && (sentVolume < 0 || Math.abs(v - sentVolume) > 0.5f / maxVolume)) {
                 sentVolume = v;
+                saveSentVolume(v);
+                // What the Mac's volume now is: a route change reapplying the level from before
+                // would restore it, not this one.
+                if (mac) guestVolume = v;
                 VolumeLink l = volume;
                 if (l != null) l.set(v);
             }
@@ -873,25 +887,79 @@ public final class MainActivity extends Activity {
 
     /** Seeds macOS with Android's current media volume whenever the volume link connects. */
     private void syncMacVolume() {
+        volumeAtHide = -1;  // answered here: the phone's volume is the Mac's
         float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
         sentVolume = v;
+        saveSentVolume(v);
+        // The Mac has just been seeded: the level the kernel kept from before the connection
+        // is older than that seed and is not to be applied on top of it.
+        muteReplay = true;
+        guestVolume = v;
         VolumeLink l = volume;
         if (l != null) l.set(v);
+        linkDecided = true;  // published when the seed is out: no poll interleaves the answer
+    }
+
+    /**
+     * A link came up, before it reads a record: whose volume is the newer one? The phone's,
+     * if it was changed while iOS's was not being applied (iDroid behind, or this app started
+     * again); otherwise iOS's, and the kernel's replay of it stands. The answer to the phone's
+     * side keeps the replay from being applied: it is the level from before the answer.
+     */
+    private void decideReturn() {
+        muteReplay = false;  // per connection: a flag left from the last one is not this one's
+        int step = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+        int atHide = volumeAtHide;
+        volumeAtHide = -1;  // the question is answered once, for this link
+        try {
+            // The phone's level when iOS's was last the one applied: the step at iDroid
+            // going behind, or — after a process that died there has no such field — the
+            // one it last told iOS.
+            int known;
+            if (atHide >= 0) known = atHide;
+            else if (sentVolume >= 0) known = Math.round(sentVolume * maxVolume);
+            else return;  // nothing was ever applied: there is nothing to prefer
+            if (step == known) return;  // changed nothing outside: iOS's replay stands
+            // The phone's level is the newer one: it is what iOS gets, and the replay of the
+            // level from before it is not to be applied.
+            muteReplay = true;
+            guestVolume = step / (float) maxVolume;
+            sentVolume = guestVolume;
+            saveSentVolume(guestVolume);
+            VolumeLink l = volume;
+            if (l != null) l.set(guestVolume);
+        } finally {
+            linkDecided = true;  // published when the answer is out: no poll interleaves it
+        }
+    }
+
+    private void saveSentVolume(float v) {
+        getSharedPreferences("volume", MODE_PRIVATE).edit().putFloat("sent", v).apply();
     }
 
     /**
      * iOS's volume: the phone's media volume follows it, so the sound heard is the volume the
      * iOS HUD shows (the keys are iOS's, and its HUD is the one that appears).
      */
-    private void onGuestVolume(float v) {
+    private void onGuestVolume(float v, boolean replay) {
+        if (replay) {
+            if (muteReplay) {
+                muteReplay = false;  // the level from before the answer: the phone's is newer
+                return;
+            }
+        } else if (muteReplay) {
+            muteReplay = false;  // no replay came: a record of iOS's own is not one to drop
+        }
         guestVolume = v;
         guestAt = android.os.SystemClock.uptimeMillis();
         sentVolume = v;  // what the phone has now came from iOS
+        saveSentVolume(v);
         applyGuestVolume();
     }
 
     /** Apply a guest volume change to Android's current media stream. */
     private void applyGuestVolume() {
+        if (!linkDecided) return;  // nothing is to be applied before this link's answer
         float v = guestVolume;
         if (v < 0) return;
         int step = Math.round(v * maxVolume);
@@ -913,6 +981,7 @@ public final class MainActivity extends Activity {
         if (camera != null) camera.pause();
         if (haptics != null) { haptics.close(); haptics = null; }
         volumeHandler.removeCallbacks(volumePoll);
+        volumeAtHide = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
         panel.sampleFrames();
         if (mac || watch) audio.unregisterAudioDeviceCallback(deviceCallback);
         unregisterReceiver(ringerMode);
