@@ -1018,19 +1018,6 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setPanel(JNIEnv* env, j
     if (g_on_screen && g_width > 0 && g_height > 0) {
       ARect source = {0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height};
       ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
-      // A negative top/left (the Dynamic Island alignment crop) is clipped away when put in
-      // SurfaceControl geometry, so crop the source rect instead and keep the destination on
-      // screen. Both source and destination lose the same number of pixels, preserving scale.
-      if (dest.top < 0) {
-        int32_t crop = (int32_t)((int64_t)(-dest.top) * g_frame_height / g_height);
-        if (source.top + crop < source.bottom) source.top += crop;
-        dest.top = 0;
-      }
-      if (dest.left < 0) {
-        int32_t crop = (int32_t)((int64_t)(-dest.left) * g_frame_width / g_width);
-        if (source.left + crop < source.right) source.left += crop;
-        dest.left = 0;
-      }
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, g_transform);
     }
     set_shown(t);
