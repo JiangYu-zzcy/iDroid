@@ -147,8 +147,24 @@ class FrameHint {
     later_changed_.notify_one();
   }
 
-  // The reporter thread: reports the last handover (report), and answers whether it reported one
-  // within `timeout`. The present's own thread never calls this.
+  // The reporter thread: waits for the next handover and reports it. A later handover replaces
+  // one not yet reported; nothing else wakes this wait.
+  void report_next() {
+    int64_t actual_ns = 0, period_ns = 0;
+    int32_t presenter = 0;
+    {
+      std::unique_lock<std::mutex> hold(later_lock_);
+      later_changed_.wait(hold, [&] { return later_pending_; });
+      actual_ns = later_actual_;
+      period_ns = later_period_;
+      presenter = later_presenter_;
+      later_pending_ = false;
+    }
+    report_frame(actual_ns, period_ns, presenter, seams_.self());
+  }
+
+  // The timed form, for tests: reports the last handover (report), and answers whether it
+  // reported one within `timeout`. The present's own thread never calls this.
   bool report_next(std::chrono::milliseconds timeout) {
     int64_t actual_ns = 0, period_ns = 0;
     int32_t presenter = 0;

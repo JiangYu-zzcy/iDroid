@@ -500,11 +500,41 @@ class Host {
   // The frame hint's reporter thread (frame_hint.hpp): the present's own thread hands each frame
   // it drew over (report_later) and returns to the guest, and this thread makes the hint
   // service's calls — a binder call to system_server, and once every two seconds the scan of this
-  // process's threads — off the frame's way to the guest's next swap.
+  // process's threads — off the frame's way to the guest's next swap. It sleeps until a handover.
   void start_hint_reporter() {
     std::thread([this] {
       pthread_setname_np(pthread_self(), "hint-report");
-      for (;;) frame_hint_.report_next(std::chrono::milliseconds(100));
+      for (;;) frame_hint_.report_next();
+    }).detach();
+  }
+
+  // -v: takes one batch a second and logs its medians. The present path never sorts or logs; the
+  // thread waits for a batch and then for its second, and sleeps while no frames arrive.
+  void start_present_logger() {
+    std::thread([this] {
+      pthread_setname_np(pthread_self(), "present-log");
+      std::unique_lock<std::mutex> hold(present_times_lock_);
+      for (;;) {
+        present_times_changed_.wait(hold, [&] { return present_log_running_; });
+        const auto since = present_times_since_;
+        const auto due = since + std::chrono::seconds(1);
+        while (std::chrono::steady_clock::now() < due) present_times_changed_.wait_until(hold, due);
+        const auto now = std::chrono::steady_clock::now();
+        present_before_log_.swap(present_before_ns_);
+        present_wait_log_.swap(present_wait_ns_);
+        present_before_ns_.clear();
+        present_wait_ns_.clear();
+        present_log_running_ = false;
+        hold.unlock();
+        if (!present_before_log_.empty() || !present_wait_log_.empty())
+          say("presents: %zu frames in %.2f s took %.1f ms from the swap to this call, and %.1f ms in the wait "
+              "for the window's draw, at the median",
+              present_before_log_.size(), std::chrono::duration<double>(now - since).count(),
+              median_ms(present_before_log_), median_ms(present_wait_log_));
+        present_before_log_.clear();
+        present_wait_log_.clear();
+        hold.lock();
+      }
     }).detach();
   }
 
@@ -3384,20 +3414,22 @@ class Host {
       say("the display: no copy of surface %u's present after %d ms (%llu so far)", surface, kPresentDrawnMs,
           (unsigned long long)presents_not_drawn_.load());
     hold.unlock();
-    if (timed) note_present_time(since_ns, entered_ns, done_ns);
+    // The frame's end for the hint is read before the -v diagnostics below.
+    uint64_t hint_ns = 0;
     if (drawn && since_ns && period_ns && g_frame_hint) {
       struct timespec ts;
       clock_gettime(CLOCK_MONOTONIC, &ts);
-      const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
-      if (now > since_ns) {
-        const auto took = static_cast<int64_t>(now - since_ns);
-        const auto period = static_cast<int64_t>(period_ns);
-        // The hint service's calls are the reporter thread's (--no-hint-async: this frame's own).
-        if (g_hint_async) {
-          frame_hint_.report_later(took, period);
-        } else {
-          frame_hint_.report(took, period);
-        }
+      hint_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+    }
+    if (timed) note_present_time(since_ns, entered_ns, done_ns);
+    if (hint_ns > since_ns) {
+      const auto took = static_cast<int64_t>(hint_ns - since_ns);
+      const auto period = static_cast<int64_t>(period_ns);
+      // The hint service's calls are the reporter thread's (--no-hint-async: this frame's own).
+      if (g_hint_async) {
+        frame_hint_.report_later(took, period);
+      } else {
+        frame_hint_.report(took, period);
       }
     }
     return kIOReturnSuccess;
@@ -3406,23 +3438,24 @@ class Host {
   // -v: where each frame's time from its swap (the compositor's SwapEnd, `since_ns`) went before
   // the window's picture: this call's wait for the window's draw and the wall time up to entering
   // present(). The latter includes the guest's wait events, RPC/routing and thread scheduling;
-  // this split does not isolate any one of those costs. A median a second: the draw wait is what a
-  // present can offer, while the pre-call interval is the rest of the swap-to-present path.
+  // this split does not isolate any one of those costs. The present thread only records the two
+  // times; the present logger takes a second's batch for its median and line.
   void note_present_time(uint64_t since_ns, uint64_t entered_ns, uint64_t done_ns) {
     std::lock_guard<std::mutex> hold(present_times_lock_);
-    if (present_times_since_ == std::chrono::steady_clock::time_point{})
+    bool recorded = false;
+    if (entered_ns > since_ns) {
+      present_before_ns_.push_back(static_cast<int64_t>(entered_ns - since_ns));
+      recorded = true;
+    }
+    if (done_ns > entered_ns) {
+      present_wait_ns_.push_back(static_cast<int64_t>(done_ns - entered_ns));
+      recorded = true;
+    }
+    if (recorded && !present_log_running_) {
+      present_log_running_ = true;
       present_times_since_ = std::chrono::steady_clock::now();
-    if (entered_ns > since_ns) present_before_ns_.push_back(static_cast<int64_t>(entered_ns - since_ns));
-    if (done_ns > entered_ns) present_wait_ns_.push_back(static_cast<int64_t>(done_ns - entered_ns));
-    const auto now = std::chrono::steady_clock::now();
-    if (now - present_times_since_ < std::chrono::seconds(1)) return;
-    say("presents: %zu frames in %.2f s took %.1f ms from the swap to this call, and %.1f ms in the wait "
-        "for the window's draw, at the median",
-        present_before_ns_.size(), std::chrono::duration<double>(now - present_times_since_).count(),
-        median_ms(present_before_ns_), median_ms(present_wait_ns_));
-    present_before_ns_.clear();
-    present_wait_ns_.clear();
-    present_times_since_ = now;
+      present_times_changed_.notify_one();
+    }
   }
 
   // The median of `times` in milliseconds, 0 where there are none. Sorts its copy.
@@ -3606,9 +3639,12 @@ class Host {
   bool display_failed_ = false;
   uint64_t display_ids_ = 1;  // the last id given in its context; 1 is its queue
   std::atomic<uint64_t> display_complete_{0};  // its completion ring's offset, 0 for none
-  std::mutex present_times_lock_;  // -v: the two below, and their second
-  std::vector<int64_t> present_before_ns_, present_wait_ns_;
+  std::mutex present_times_lock_;  // -v: the four vectors and the batch below
+  std::vector<int64_t> present_before_ns_, present_wait_ns_;       // collecting
+  std::vector<int64_t> present_before_log_, present_wait_log_;     // the logger's batch
   std::chrono::steady_clock::time_point present_times_since_{};
+  std::condition_variable present_times_changed_;  // a batch started
+  bool present_log_running_ = false;
   uint64_t display_consumed_ = 0;              // the service thread's count of that ring
 
   int ram_fd_ = -1;        // the surface RAM's file
@@ -3857,9 +3893,13 @@ int main(int argc, char** argv) {
   static DisplayOut display(say);
   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
-  if (g_frame_hint && g_hint_async) host.start_hint_reporter();
+  if (g_frame_hint && g_hint_async && relay) host.start_hint_reporter();
+  if (g_verbose && relay) host.start_present_logger();
   started.store(true);
-  if (g_frame_hint) say("the frame hint: %s reports each frame", g_hint_async ? "a reporter thread" : "the present's thread");
+  if (g_frame_hint) {
+    if (relay) say("the frame hint: %s reports each frame", g_hint_async ? "a reporter thread" : "the present's thread");
+    else say("the frame hint: no display, no frames to report");
+  }
   std::thread([dump_set] {
     for (int sig;;)
       if (sigwait(&dump_set, &sig) == 0) {
