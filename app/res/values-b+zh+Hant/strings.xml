@@ -125,7 +125,7 @@
     <string name="notice_continue">我了解</string>
 
     <string name="first_boot_title">首次啟動</string>
-    <string name="first_boot_body">iOS 的首次啟動會建立應用註冊庫和主螢幕，<b>大約需要一分鐘</b>，以後啟動會更快。\n\n• 保持 iDroid 在前臺、螢幕常亮。不要從最近任務裡劃掉它：那會結束 iOS。\n• 最好接上充電器：處理器會滿負荷工作。\n• 從左邊緣滑動的 Android 返回手勢就是 iOS 的返回；音量鍵就是 iPhone 的音量鍵。</string>
+    <string name="first_boot_body">iOS 的首次啟動會建立應用註冊庫和主螢幕，<b>大約需要一分鐘</b>，以後啟動會更快。\n\n• 保持 iDroid 在前臺、螢幕常亮。不要從最近任務裡劃掉它：這可能會中斷設定。\n• 最好接上充電器：處理器會滿負荷工作。\n• 從左邊緣滑動的 Android 返回手勢就是 iOS 的返回；音量鍵就是 iPhone 的音量鍵。</string>
     <string name="first_boot_body_mac">macOS 首次啟動會進入登入視窗並初始化桌面環境，<b>大約需要一分鐘</b>，以後啟動會更快。\n\n• 在登入視窗使用初始賬號 <b>darwin</b> 和密碼 <b>darwin</b> 登入。\n• 點選右下角懸浮的 <b>⌨</b> 按鈕可開啟 Android 鍵盤與 Mac 修飾鍵欄。\n• 螢幕作為相對觸控板使用：單指移動指標、輕點左鍵、雙指輕點右鍵或滾動。將指標移到視窗標題欄，單指按住半秒再滑動即可拖動視窗。\n• 保持 iDroid 在前臺、螢幕常亮，最好接上充電器。</string>
     <string name="first_boot_start">啟動 iOS</string>
     <string name="first_boot_no_firmware">韌體還沒有安裝。</string>
@@ -197,6 +197,8 @@
     <string name="camera_wide_detail">下次開啟 iPhone 後置相機時使用最廣視角。iOS 中的變焦標籤維持不變。</string>
     <string name="settings_pip">畫中畫</string>
     <string name="settings_pip_on">返回安卓桌面時，在小窗中顯示 %1$s</string>
+    <string name="stop_on_remove">移除工作時關閉 iOS</string>
+    <string name="stop_on_remove_detail">從 Android 最近使用的應用程式移除 iPhone 會結束目前工作階段，未儲存的內容可能遺失。只回到主畫面仍會繼續執行。</string>
     <string name="settings_pip_off">返回安卓桌面時，將 %1$s 放到後臺</string>
     <string name="settings_watch_charger">手錶放在充電器上</string>
     <string name="settings_watch_charger_on">隨手機充電，閒置時進入床頭鐘模式</string>

@@ -135,7 +135,7 @@
     <string name="notice_continue">I understand</string>
 
     <string name="first_boot_title">The first start</string>
-    <string name="first_boot_body">The first start of iOS builds its app registry and Home Screen. That takes <b>about a minute</b>. Later starts are faster.\n\n• Keep iDroid open and the screen on. Do not swipe it away from the recent apps: that stops iOS.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
+    <string name="first_boot_body">The first start of iOS builds its app registry and Home Screen. That takes <b>about a minute</b>. Later starts are faster.\n\n• Keep iDroid open and the screen on. Do not swipe it away from the recent apps: that may interrupt setup.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
     <string name="first_boot_body_mac">The first start of macOS boots to LoginWindow and builds the desktop session. That takes <b>about a minute</b>. Later starts are faster.\n\n• Sign in at LoginWindow with account <b>darwin</b> and initial password <b>darwin</b>.\n• Touch works directly on the screen by default. Pull down (or tap) the small notch tab at the top-center to open the Mac bar and switch live between native touch and <b>Trackpad</b> mode (one finger moves the pointer, tap to click, hold half a second then slide to drag, two fingers to right-click or scroll).\n• Open the Android keyboard and Mac modifier keys from the top bar or the floating <b>⌨</b> button in the bottom-right corner (which can be hidden in Settings).\n• Keep iDroid open and the screen on. Better plugged in: it works the processor hard.</string>
     <string name="first_boot_start">Start iOS</string>
     <string name="first_boot_no_firmware">The firmware is not installed yet.</string>
@@ -214,6 +214,8 @@
     <string name="camera_wide_detail">Use the widest view when the iPhone rear camera next opens. The zoom labels in iOS stay the same.</string>
     <string name="settings_pip">Picture-in-picture</string>
     <string name="settings_pip_on">Show the %1$s in a small window when you go Home on Android</string>
+    <string name="stop_on_remove">Shut down iOS on swipe</string>
+    <string name="stop_on_remove_detail">Swiping the iPhone away from Android Recents ends this session. Unsaved work may be lost. Going Home keeps it running.</string>
     <string name="settings_pip_off">Send the %1$s to the background when you go Home on Android</string>
     <string name="settings_watch_charger">Watch on its charger</string>
     <string name="settings_watch_charger_on">Charges with this phone, and shows Nightstand mode when left alone</string>

@@ -98,9 +98,23 @@ public final class InstallJobsTest {
         }
     }
 
+    private static void handoff(File home) {
+        InstallJobs store = new InstallJobs(home);
+        String id = InstallJobs.newId();
+        File pending = new File(store.inbox, id);
+        File claim = new File(home, "root/private/var/mobile/Library/iDroidInstallTransactions/" + id);
+        check(!store.guestBusy());
+        check(pending.mkdirs() && store.guestBusy());
+        check(claim.mkdirs() && pending.renameTo(new File(claim, "input")));
+        check(store.guestBusy());
+        InstallJobs.deletePart(claim);
+        check(!store.guestBusy());
+    }
+
     public static void main(String[] args) throws Exception {
         File home = Files.createTempDirectory("ipa-job-test").toFile();
         try {
+            handoff(new File(home, "handoff"));
             clipboard(home);
             helper(home);
             metadata(new File(home, "metadata"));

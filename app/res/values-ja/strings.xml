@@ -129,7 +129,7 @@
     <string name="notice_continue">了解しました</string>
 
     <string name="first_boot_title">初回起動</string>
-    <string name="first_boot_body">iOS の初回起動ではアプリレジストリとホーム画面を構築します。これには <b>約 1 分</b> かかります。次回以降はより速く起動します。\n\n• iDroid を開いたまま画面をオンに保ってください。履歴画面からスワイプして閉じると iOS が停止します。\n• プロセッサに高い負荷がかかるため、充電しながらの起動をおすすめします。\n• Android の左端からの戻るジェスチャーが iOS の「戻る」に対応します。音量ボタンは iPhone の音量ボタンとして動作します。</string>
+    <string name="first_boot_body">iOS の初回起動ではアプリレジストリとホーム画面を構築します。これには <b>約 1 分</b> かかります。次回以降はより速く起動します。\n\n• iDroid を開いたまま画面をオンに保ってください。履歴画面からスワイプして閉じると 設定が中断される場合があります。\n• プロセッサに高い負荷がかかるため、充電しながらの起動をおすすめします。\n• Android の左端からの戻るジェスチャーが iOS の「戻る」に対応します。音量ボタンは iPhone の音量ボタンとして動作します。</string>
     <string name="first_boot_body_mac">macOS の初回起動では LoginWindow まで起動し、デスクトップセッションを構築します。これには <b>約 1 分</b> かかります。次回以降はより速く起動します。\n\n• LoginWindow でアカウント <b>darwin</b>、初期パスワード <b>darwin</b> でサインインしてください。\n• 画面はデフォルトでネイティブタッチに対応しています。上部中央の小さなノッチタブを下に引く（またはタップする）と Mac コントロールバーが開き、ネイティブタッチと<b>トラックパッド</b>モードをいつでも切り替えられます（1 本指でポインタ移動、タップでクリック、0.5 秒長押し後にスライドでドラッグ、2 本指で右クリック・スクロール）。\n• Android キーボードと Mac 修飾キーは上部バーまたは右下のフローティング <b>⌨</b> ボタンから開けます（設定で非表示にできます）。\n• iDroid を開いたまま画面をオンに保ってください。高い負荷がかかるため充電しながらの使用をおすすめします。</string>
     <string name="first_boot_start">iOS を起動</string>
     <string name="first_boot_no_firmware">ファームウェアがまだインストールされていません。</string>
@@ -207,6 +207,8 @@
     <string name="camera_wide_detail">次に iPhone の背面カメラを開くときに最も広い画角を使います。iOS のズーム表示は変わりません。</string>
     <string name="settings_pip">ピクチャーインピクチャー</string>
     <string name="settings_pip_on">Android のホームに戻ったとき、%1$s を小窓で表示します</string>
+    <string name="stop_on_remove">履歴から削除すると iOS を終了</string>
+    <string name="stop_on_remove_detail">Android の履歴から iPhone を削除するとセッションが終了し、未保存の内容が失われる場合があります。ホームに戻るだけなら実行は続きます。</string>
     <string name="settings_pip_off">Android のホームに戻ったとき、%1$s をバックグラウンドに移行します</string>
     <string name="settings_watch_charger">Watch を充電器に載せる</string>
     <string name="settings_watch_charger_on">この端末に合わせて充電し、放置するとナイトスタンドモードを表示します</string>

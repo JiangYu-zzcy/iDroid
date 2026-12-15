@@ -129,7 +129,7 @@
     <string name="notice_continue">Saya mengerti</string>
 
     <string name="first_boot_title">Memulai pertama kali</string>
-    <string name="first_boot_body">Saat pertama dimulai, iOS membangun registri aplikasi dan Layar Utamanya. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.\n\n• Biarkan iDroid tetap terbuka dan layar menyala. Jangan geser iDroid dari daftar aplikasi terbaru, karena itu akan menghentikan iOS.\n• Lebih baik sambil mengisi daya karena prosesor bekerja keras.\n• Gestur kembali Android dari tepi kiri berfungsi sebagai gestur kembali di iOS. Tombol volume berfungsi sebagai tombol volume iPhone.</string>
+    <string name="first_boot_body">Saat pertama dimulai, iOS membangun registri aplikasi dan Layar Utamanya. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.\n\n• Biarkan iDroid tetap terbuka dan layar menyala. Jangan geser iDroid dari daftar aplikasi terbaru, karena penyiapan bisa terhenti.\n• Lebih baik sambil mengisi daya karena prosesor bekerja keras.\n• Gestur kembali Android dari tepi kiri berfungsi sebagai gestur kembali di iOS. Tombol volume berfungsi sebagai tombol volume iPhone.</string>
     <string name="first_boot_body_mac">Saat pertama dimulai, macOS melakukan boot ke LoginWindow dan membangun sesi desktop. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.\n\n• Masuk di LoginWindow dengan akun <b>darwin</b> dan kata sandi awal <b>darwin</b>.\n• Sentuhan bekerja langsung di layar secara bawaan. Tarik ke bawah (atau ketuk) tab kecil di bagian tengah atas untuk membuka bilah Mac dan beralih seketika antara mode sentuh langsung dan mode <b>Trackpad</b> (satu jari menggerakkan kursor, ketuk untuk klik, tahan setengah detik lalu geser untuk menyeret, dua jari untuk klik kanan atau menggulir).\n• Buka keyboard Android dan tombol pengubah Mac dari bilah atas atau tombol mengambang <b>⌨</b> di pojok kanan bawah (dapat disembunyikan di Pengaturan).\n• Biarkan iDroid tetap terbuka dan layar menyala. Lebih baik sambil mengisi daya karena prosesor bekerja keras.</string>
     <string name="first_boot_start">Mulai iOS</string>
     <string name="first_boot_no_firmware">Firmware belum terinstal.</string>
@@ -208,6 +208,8 @@
     <string name="camera_wide_detail">Gunakan sudut terlebar saat kamera belakang iPhone dibuka lagi. Label zoom di iOS tetap sama.</string>
     <string name="settings_pip">Picture-in-picture</string>
     <string name="settings_pip_on">Tampilkan %1$s dalam jendela kecil saat Anda kembali ke layar utama Android</string>
+    <string name="stop_on_remove">Matikan iOS saat digeser keluar</string>
+    <string name="stop_on_remove_detail">Menghapus iPhone dari aplikasi terbaru Android mengakhiri sesi. Data yang belum disimpan bisa hilang. Kembali ke layar utama tetap menjalankan iOS.</string>
     <string name="settings_pip_off">Pindahkan %1$s ke latar belakang saat Anda kembali ke layar utama Android</string>
     <string name="settings_watch_charger">Jam di pengisi daya</string>
     <string name="settings_watch_charger_on">Mengisi daya bersama ponsel ini, dan menampilkan Mode Nakas saat dibiarkan</string>
