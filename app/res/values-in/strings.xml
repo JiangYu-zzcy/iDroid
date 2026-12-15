@@ -258,6 +258,8 @@
     <string name="feedback_chooser">Pilih di GitHub tanpa membagikan info perangkat</string>
     <string name="settings_logs">Bagikan log</string>
     <string name="settings_logs_detail">Log iOS, GPU, dan penyiapan dalam satu file ZIP</string>
+    <string name="logs_text">Log sebagai teks</string>
+    <string name="logs_text_detail">Jika unggahan ZIP gagal, tinjau detail perangkat dan cuplikan log. Hapus informasi pribadi sebelum berbagi.</string>
     <string name="logs_collecting">Mengumpulkan log…</string>
     <string name="logs_failed">Tidak dapat mengumpulkan log: %1$s</string>
     <string name="settings_about">Tentang</string>

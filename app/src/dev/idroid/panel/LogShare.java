@@ -51,6 +51,43 @@ final class LogShare {
         });
     }
 
+    // A small, editable alternative to an archive. No logcat, crash reports or file listing.
+    static String excerpt(Context c) {
+        File home = Kernel.home(c);
+        StringBuilder text = new StringBuilder(SettingsActivity.device(c));
+        appendExcerpt(text, new File(home, "gpu-probe.log"), 8192);
+        appendExcerpt(text, new File(home, "ikernel.log"), 24576);
+        return text.toString();
+    }
+
+    // At most 100 lines per file. Read one extra byte to recognize an exact line boundary.
+    static void appendExcerpt(StringBuilder text, File file, int limit) {
+        if (!file.isFile()) return;
+        try (RandomAccessFile r = new RandomAccessFile(file, "r")) {
+            long end = r.length(), start = Math.max(0, end - limit - 1);
+            byte[] buf = new byte[(int) (end - start)];
+            r.seek(start);
+            r.readFully(buf);
+            int first = buf.length;
+            int lines = 0;
+            while (first > 0) {
+                if (buf[--first] == '\n' && first < buf.length - 1 && ++lines == 100) {
+                    first++;
+                    break;
+                }
+            }
+            if (first == 0 && buf.length > limit) {
+                while (first < buf.length && buf[first++] != '\n') {}
+            }
+            if (first < buf.length) {
+                text.append("\n--- ").append(file.getName()).append(" ---\n")
+                        .append(new String(buf, first, buf.length - first, java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } catch (IOException ignored) {
+            // A missing or truncated log does not prevent sharing the other one.
+        }
+    }
+
     interface Contents {
         void write(ZipOutputStream out) throws IOException;
     }

@@ -276,6 +276,8 @@
     <string name="feedback_chooser">Choose on GitHub without sharing details</string>
     <string name="settings_logs">Share logs</string>
     <string name="settings_logs_detail">iOS\'s, the GPU\'s and the setup\'s logs, in a ZIP file</string>
+    <string name="logs_text">Logs as text</string>
+    <string name="logs_text_detail">If ZIP upload fails, review device details and log excerpts. Remove personal information before sharing.</string>
     <string name="logs_collecting">Collecting the logs…</string>
     <string name="logs_failed">Could not collect the logs: %1$s</string>
     <string name="settings_about">About</string>

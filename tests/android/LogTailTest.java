@@ -75,8 +75,29 @@ public class LogTailTest {
         }
     }
 
+    private static void excerpt(String content, int limit, String expected) throws IOException {
+        File log = File.createTempFile("excerpt", ".log");
+        try {
+            Files.write(log.toPath(), content.getBytes(StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder();
+            LogShare.appendExcerpt(out, log, limit);
+            String header = expected.isEmpty() ? "" : "\n--- " + log.getName() + " ---\n";
+            if (!(header + expected).equals(out.toString())) throw new AssertionError(out.toString());
+        } finally {
+            log.delete();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         rotation();
+        excerpt("", 4, "");
+        excerpt("aaa\nbbb\n", 4, "bbb\n");
+        excerpt("aaa\nbbb\n", 3, "");
+        excerpt("abc\n中文", 7, "中文");
+        StringBuilder hundred = new StringBuilder();
+        for (int i = 0; i < 100; i++) hundred.append(i).append('\n');
+        excerpt("old\n" + hundred, 8192, hundred.toString());
+        excerpt("old\n" + hundred.toString().trim(), 8192, hundred.toString().trim());
         FutureTask<Void> task = new FutureTask<>(() -> {
             check("aaa\nbbb\n", 6, null, "");
             check("aaa\nbbb\n", 6, "new\n", "bbb\n");

@@ -253,6 +253,8 @@
     <string name="feedback_chooser">端末情報を共有せずに GitHub で選択</string>
     <string name="settings_logs">ログを共有</string>
     <string name="settings_logs_detail">iOS、GPU、セットアップのログを ZIP ファイルにまとめます</string>
+    <string name="logs_text">ログをテキストで表示</string>
+    <string name="logs_text_detail">ZIP をアップロードできない場合に端末情報とログの抜粋を確認できます。共有前に個人情報を削除してください。</string>
     <string name="logs_collecting">ログを収集中…</string>
     <string name="logs_failed">ログを収集できませんでした：%1$s</string>
     <string name="settings_about">このアプリについて</string>

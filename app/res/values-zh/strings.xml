@@ -274,6 +274,8 @@
     <string name="feedback_chooser">不分享设备信息，前往 GitHub 选择</string>
     <string name="settings_logs">分享日志</string>
     <string name="settings_logs_detail">iOS、GPU 和安装过程的日志，打包成 ZIP 文件</string>
+    <string name="logs_text">文本日志</string>
+    <string name="logs_text_detail">如果 ZIP 上传失败，可以预览设备信息和日志片段。分享前请删除个人信息。</string>
     <string name="logs_collecting">正在收集日志…</string>
     <string name="logs_failed">收集日志失败：%1$s</string>
     <string name="settings_about">关于</string>

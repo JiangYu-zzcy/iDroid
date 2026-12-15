@@ -128,6 +128,8 @@
     <string name="feedback_chooser">기기 정보를 공유하지 않고 GitHub에서 선택</string>
     <string name="settings_logs">로그 공유</string>
     <string name="settings_logs_detail">iOS, GPU, 설치 과정의 로그를 ZIP 파일로</string>
+    <string name="logs_text">텍스트 로그</string>
+    <string name="logs_text_detail">ZIP 업로드에 실패하면 기기 정보와 로그 일부를 확인하세요. 공유하기 전에 개인 정보를 삭제하세요.</string>
     <string name="logs_collecting">로그를 모으는 중…</string>
     <string name="logs_failed">로그를 모을 수 없습니다: %1$s</string>
     <string name="settings_about">정보</string>
