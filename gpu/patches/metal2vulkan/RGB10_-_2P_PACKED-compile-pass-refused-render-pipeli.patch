@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZhuanZhuCiYuan <zhuanzhuciyuan@aliyun.com>
+Date: Wed, 16 Dec 2026 07:28:34 +0800
+Subject: [PATCH] RGB10_*_2P_PACKED compile pass-refused render pipelines
+
+cameracaptured creates its fragmentTransformYUV render pipeline with color
+attachment 0 MTLPixelFormatRGB10_420_2P_PACKED (546). YCbCrCodes::of() admitted
+only unpacked code formats and packed 10-bit formats read converted or through
+the sRGB curve, so the code twins RGB10_*_2P_PACKED fell through to
+Repr::NotImplemented and vk_format refused the pipeline as
+NotImplemented(Format).
+
+Hold the packed 10-bit code twins as YCbCrOutput::Codes too, as the same packed
+plane layout with codes read themselves. Their render pipelines are therefore
+made in R32G32B32A32_SFLOAT under FormatEmulation::YCbCrPassRefused, as the
+other packed 10-bit formats are, and a render pass or IOSurface texture of one
+stays refused. This unblocks the pipeline state; rendering into the format
+still needs a 10-bit packed plane store and lowering path.
+
+SEMANTICS_VERSION 2471 -> 2472, RUNTIME_VERSION 2622 -> 2623.
+
+Signed-off-by: ZhuanZhuCiYuan <zhuanzhuciyuan@aliyun.com>
+---
+ crates/metal2vulkan/src/bind/ycbcr_convert.rs | 12 ++++---
+ .../src/bind/ycbcr_convert/tests.rs           | 31 ++++++++++++-------
+ crates/metal2vulkan/src/cache/mod.rs          |  4 +--
+ crates/metal2vulkan/src/metal/format/mod.rs   | 14 +++++----
+ crates/metal2vulkan/src/metal/format/tests.rs | 15 ++++++---
+ 5 files changed, 48 insertions(+), 28 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/src/bind/ycbcr_convert.rs
+index 1dd23be12aa69e0a4e70e9e61671f54555961957..8f38b30082acdbf6f4f02d59415a103360dab3bc 100644
+--- a/crates/metal2vulkan/src/bind/ycbcr_convert.rs
++++ b/crates/metal2vulkan/src/bind/ycbcr_convert.rs
+@@ -36,7 +36,8 @@
+ //!   `RGB10A2Unorm` or an `RGBA8Unorm` texel of the codes. `RGB8_420_2P` over `420v` and `420f`
+ //!   reads them so (under BT.709 and BT.2020 alike), and `RGB8_422_2P`, `RGB8_444_2P`,
+ //!   `RGB10_422_2P` and `RGB10_444_2P` over their own surfaces, after their chroma filter (every
+-//!   texel of 24 surfaces; and our probes under every matrix).
++//!   texel of 24 surfaces; and our probes under every matrix). The packed 10-bit code twins
++//!   (`RGB10_*_2P_PACKED`) hold the same codes in the packed layout above.
+ //! - **Converted** ([`YCbCrOutput::Converted`]): the codes counted as 10-bit codes
+ //!   (`u = 10 - b`), `Cb' = (Cb << u) - 512`, `Cr' = (Cr << u) - 512`; luma video range (`420v`,
+ //!   `x4..`) `L = 9576 ((Y << u) - 64)`, full range (`420f`, `xf..`)
+@@ -101,8 +102,9 @@ impl YCbCrCodes {
+     /// does not model: the 4:2:0, 4:2:2 and 4:4:4 formats of unpacked codes, 8- and 10-bit ones read
+     /// converted (`YCBCR8_420_2P`, `YCBCR10_444_2P`, ...), through the sRGB curve (their
+     /// `_sRGB` twins) or as codes (`RGB8_420_2P`, `RGB10_422_2P`, ...), and the packed 10-bit ones
+-    /// read converted or through the sRGB curve (`YCBCR10_420_2P_PACKED`,
+-    /// `YCBCR10_444_2P_PACKED_sRGB`, ...), as Metal reads them (the module docs).
++    /// read converted, through the sRGB curve or as codes (`YCBCR10_420_2P_PACKED`,
++    /// `RGB10_420_2P_PACKED`, `YCBCR10_444_2P_PACKED_sRGB`, ...), as Metal reads them (the module
++    /// docs).
+     pub fn of(format: crate::metal::format::YCbCrFormat) -> Option<YCbCrCodes> {
+         use crate::metal::format::YCbCrReads;
+         let output = match (format.reads, format.bits, format.packed) {
+@@ -110,7 +112,9 @@ impl YCbCrCodes {
+                 YCbCrOutput::Converted
+             }
+             (YCbCrReads::Srgb, 8 | 10, false) | (YCbCrReads::Srgb, 10, true) => YCbCrOutput::Srgb,
+-            (YCbCrReads::Codes, 8 | 10, false) => YCbCrOutput::Codes,
++            (YCbCrReads::Codes, 8 | 10, false) | (YCbCrReads::Codes, 10, true) => {
++                YCbCrOutput::Codes
++            }
+             _ => return None,
+         };
+         Some(YCbCrCodes {
+diff --git a/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs b/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs
+index babf0d18cb44d872473f4596d9d449b3d25126bb..ef8937a488f8888c99910c795c10633aea460503 100644
+--- a/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs
++++ b/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs
+@@ -44,19 +44,22 @@ const HELD_SUBSAMPLED: [[PixelFormat; 6]; 2] = [
+     ],
+ ];
+ 
+-/// The packed formats whose layouts the model converts: 4:2:0, 4:2:2 and 4:4:4, converted and
+-/// their `_sRGB` twins.
+-const HELD_PACKED: [PixelFormat; 6] = [
++/// The packed formats whose layouts the model converts: 4:2:0, 4:2:2 and 4:4:4, converted, their
++/// `_sRGB` twins and the 10-bit code twins.
++const HELD_PACKED: [PixelFormat; 9] = [
+     PixelFormat::YCBCR104202PPACKED,
+     PixelFormat::YCBCR104222PPACKED,
+     PixelFormat::YCBCR104442PPACKED,
+     PixelFormat::YCBCR104202PPACKEDSRGB,
+     PixelFormat::YCBCR104222PPACKEDSRGB,
+     PixelFormat::YCBCR104442PPACKEDSRGB,
++    PixelFormat::RGB104202PPACKED,
++    PixelFormat::RGB104222PPACKED,
++    PixelFormat::RGB104442PPACKED,
+ ];
+ 
+ /// The packed layouts the model converts.
+-fn packed_layouts() -> [YCbCrCodes; 6] {
++fn packed_layouts() -> [YCbCrCodes; 9] {
+     HELD_PACKED.map(codes_of)
+ }
+ 
+@@ -72,8 +75,8 @@ fn subsampled_layouts() -> impl Iterator<Item = YCbCrCodes> {
+ }
+ 
+ /// The conversion models the 4:2:0, 4:2:2 and 4:4:4 layouts of unpacked 8- and 10-bit codes
+-/// read converted, through the sRGB curve or as codes, and of packed 10-bit codes read converted
+-/// or through the sRGB curve, and no other two-plane format's ([`YCbCrCodes::of`]).
++/// read converted, through the sRGB curve or as codes, and of packed 10-bit codes read converted,
++/// through the sRGB curve or as codes, and no other two-plane format's ([`YCbCrCodes::of`]).
+ #[test]
+ fn the_model_converts_the_measured_layouts_alone() {
+     let held: Vec<PixelFormat> = PixelFormat::ALL
+@@ -123,23 +126,27 @@ fn the_model_converts_the_measured_layouts_alone() {
+         .into_iter()
+         .chain(subsampled_layouts())
+         .all(|c| !c.packed && c.units(7) == 7));
+-    // The packed layouts: three 10-bit codes to a 4-byte unit, `ten`'s and `ten_srgb`'s at
+-    // each subsampling.
++    // The packed layouts: three 10-bit codes to a 4-byte unit, `ten`'s, `ten_srgb`'s and
++    // `codes`'s at each subsampling.
+     let subsamplings = [
+         ChromaSubsampling::Chroma420,
+         ChromaSubsampling::Chroma422,
+         ChromaSubsampling::Chroma444,
+     ];
+-    for (i, (pf, codes)) in HELD_PACKED.into_iter().zip(packed_layouts()).enumerate() {
+-        let own = if i < 3 { ten } else { ten_srgb };
++    for (i, (pf, layout)) in HELD_PACKED.into_iter().zip(packed_layouts()).enumerate() {
++        let own = match i {
++            0..3 => ten,
++            3..6 => ten_srgb,
++            _ => codes,
++        };
+         let want = YCbCrCodes {
+             bytes: 4,
+             packed: true,
+             subsampling: subsamplings[i % 3],
+             ..own
+         };
+-        assert_eq!(codes, want, "{pf:?}");
+-        assert_eq!([7, 9, 1, 0].map(|n| codes.units(n)), [3, 3, 1, 0]);
++        assert_eq!(layout, want, "{pf:?}");
++        assert_eq!([7, 9, 1, 0].map(|n| layout.units(n)), [3, 3, 1, 0]);
+     }
+ }
+ 
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 999426336732984e08777c2155c7669f9f70597c..8e537710783d3dc38de16129a3eaa6fb9fdd6ec1 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2471;
++pub const SEMANTICS_VERSION: u32 = 2472;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 630;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2622;
++pub const RUNTIME_VERSION: u32 = 2623;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
+diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
+index 67c85e2a89f11b4293c1345d18686dd09b06077b..3959c9b94aeac0d838f7d97f15686eb29a5e1eab 100644
+--- a/crates/metal2vulkan/src/metal/format/mod.rs
++++ b/crates/metal2vulkan/src/metal/format/mod.rs
+@@ -2165,17 +2165,19 @@ pub fn ycbcr_renders(pf: PixelFormat) -> bool {
+ /// Whether `pf` is a packed 10-bit two-plane YCbCr format this crate holds ([`ycbcr`]), whose
+ /// pipeline a color attachment of is made ([`FormatEmulation::YCbCrPassRefused`]) and whose
+ /// render pass the runtime refuses at its start, `NotImplemented(Format)`: `YCBCR10_420_2P_PACKED`,
+-/// `YCBCR10_422_2P_PACKED`, `YCBCR10_444_2P_PACKED` and their `_sRGB` twins (the code twins
+-/// `RGB10_*_2P_PACKED` join once a texture of them is held). Metal makes the pipeline and fails
+-/// the pass (an Apple M4 under macOS 27.0.1, a clear and a draw of each over its packed surface, 16
+-/// x 8, plain; the consumer's runs of the same probe on an Apple M3 Max under macOS 26.7): the
++/// `YCBCR10_422_2P_PACKED`, `YCBCR10_444_2P_PACKED`, their `_sRGB` twins and the 10-bit code
++/// twins `RGB10_420_2P_PACKED`, `RGB10_422_2P_PACKED`, `RGB10_444_2P_PACKED`. Metal makes the
++/// pipeline and fails the pass (an Apple M4 under macOS 27.0.1, a clear and a draw of each over
++/// its packed surface, 16 x 8, plain; the consumer's runs of the same probe on an Apple M3 Max
++/// under macOS 26.7): the
+ /// command buffer ends in an error, `Hang` in most runs and `InnocentVictim` in the rest, which
+ /// code varying from run to run on an idle GPU; the pass changes 39 or 40 bytes of two rows of the
+ /// luma plane and none of the chroma plane, their values varying between runs of a case; a second
+ /// such failure in a process has Metal ignore the queue's later command buffers. No rule gives
+-/// those bytes or that code, so no exact form exists: the runtime's refusal is its gap.
++/// those bytes or that code, so no exact form exists: the runtime's refusal is its gap. The code
++/// twins are the same packed plane layout with the codes read themselves, and take the same form.
+ pub fn ycbcr_pass_refused(pf: PixelFormat) -> bool {
+-    // Held: read converted or through the sRGB curve (`bind::YCbCrCodes::of`).
++    // Held: read converted, through the sRGB curve or as codes (`bind::YCbCrCodes::of`).
+     ycbcr_format(pf)
+         .is_some_and(|f| f.packed && f.bits == 10 && crate::bind::YCbCrCodes::of(f).is_some())
+ }
+diff --git a/crates/metal2vulkan/src/metal/format/tests.rs b/crates/metal2vulkan/src/metal/format/tests.rs
+index 42be0d21dc8b979211281fda5f753c6a15659cd1..230757e4af0e15b696bb5e348aeec06b8a72cb0c 100644
+--- a/crates/metal2vulkan/src/metal/format/tests.rs
++++ b/crates/metal2vulkan/src/metal/format/tests.rs
+@@ -90,7 +90,8 @@ fn refused_formats_are_exactly_the_documented_set() {
+     // - `BGRA4Unorm`, held in the 4-bit word of its bits.
+     // - the twenty held for copies alone (`copies_only`).
+     // - `R10Unorm_PACKED` and `RG10Unorm_PACKED`, compiled as pass-refused color attachments.
+-    assert_eq!(count("not_implemented"), 45 + 3 + 40 - 2, "{refused:?}");
++    // - the packed 10-bit code formats, held as pass-refused color attachments.
++    assert_eq!(count("not_implemented"), 45 + 3 + 40 - 2 - 3, "{refused:?}");
+     assert!(refused["not_implemented"].iter().all(|&pf| {
+         (ycbcr_format(pf).is_some() && !ycbcr(pf))
+             || matches!(pf, P::RGBA16FloatXR | P::AnyDepth | P::AnyStencil)
+@@ -2200,8 +2201,8 @@ fn color_records_are_metals() {
+ /// [`ycbcr_format`] describes exactly the 69 two-plane YCbCr formats, each as its Metal name
+ /// states (`MTLPixelFormat{YCBCR|RGB}{bits}_{420|422|444}_2P[_PACKED][_{sRGB|PQ|HLG|XR}]`), and
+ /// this crate holds a texture of the ones of unpacked 8- and 10-bit codes read converted, through
+-/// the sRGB curve or as codes, and of packed 10-bit codes read converted or through the sRGB
+-/// curve, whose texels read three channels and alpha 1.
++/// the sRGB curve or as codes, and of packed 10-bit codes read converted, through the sRGB curve
++/// or as codes, whose texels read three channels and alpha 1.
+ #[test]
+ fn ycbcr_formats_are_the_two_plane_family_as_named() {
+     let mut described = 0;
+@@ -2280,6 +2281,9 @@ fn ycbcr_formats_are_the_two_plane_family_as_named() {
+                 | PixelFormat::YCBCR104202PPACKEDSRGB
+                 | PixelFormat::YCBCR104222PPACKEDSRGB
+                 | PixelFormat::YCBCR104442PPACKEDSRGB
++                | PixelFormat::RGB104202PPACKED
++                | PixelFormat::RGB104222PPACKED
++                | PixelFormat::RGB104442PPACKED
+         );
+         assert_eq!(ycbcr(pf), held, "{name}");
+         assert_eq!(
+@@ -2359,7 +2363,10 @@ fn a_pass_renders_only_the_ycbcr_formats_whose_store_is_matched() {
+             P::YCBCR104442PPACKED,
+             P::YCBCR104202PPACKEDSRGB,
+             P::YCBCR104222PPACKEDSRGB,
+-            P::YCBCR104442PPACKEDSRGB
++            P::YCBCR104442PPACKEDSRGB,
++            P::RGB104202PPACKED,
++            P::RGB104222PPACKED,
++            P::RGB104442PPACKED
+         ]
+     );
+     for (stem, dev) in committed_devices() {

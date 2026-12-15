@@ -46,3 +46,4 @@ Allow-unordered-in-place-shader-blends-on-RGB10A8_2P.patch
 A-nearest-pixel-sampler-s-run-time-offset-moves-its-.patch
 A-declared-heap-that-no-command-reaches-by-address-i.patch
 Shader-blend-two-plane-XR10-and-BGR10_XR-through-fet.patch
+RGB10_-_2P_PACKED-compile-pass-refused-render-pipeli.patch
