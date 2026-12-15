@@ -150,7 +150,9 @@ final class Gpu {
                 // the driver's, so that they can change them.
                 List<String> cmd = a.command(c, host);
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
-                if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
+                // Keep GPU statistics and tracing off during normal use. Add -v or tracing to
+                // gpu-host.args when diagnosing a problem.
+                cmd.addAll(flags);
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
                 // them, and the identity says what the guest was told to draw. A watch's stay the
                 // iPhone's, as its case is sized from the watch's own (PanelView, WatchCase).

@@ -51,6 +51,28 @@ struct Header {
 Header* g_hdr;
 uint8_t* g_base;
 
+size_t host_page_size() {
+  static const size_t size = [] {
+    long n = sysconf(_SC_PAGESIZE);
+    if (n <= 0 || (n & (n - 1)) != 0) return size_t{4096};
+    return static_cast<size_t>(n);
+  }();
+  return size;
+}
+
+struct PageRange {
+  uintptr_t begin;
+  uintptr_t end;
+};
+
+PageRange full_pages(uintptr_t address, size_t length) {
+  const uintptr_t mask = host_page_size() - 1;
+  const uintptr_t end = address + length;
+  const uintptr_t begin_page = (address + mask) & ~mask;
+  const uintptr_t end_page = end & ~mask;
+  return {begin_page, end_page > begin_page ? end_page : begin_page};
+}
+
 int class_of(size_t n) {
   size_t c = 32;
   for (int i = 0; i < kClasses; ++i, c <<= 1)
@@ -254,8 +276,14 @@ void* alloc_impl(size_t n, bool zero_fill) {
   void* r = b + 1;
   if (zero_fill && !fresh && n > 0) {
     if (punched) {
-      constexpr size_t kHeadZero = 4096 - sizeof(Block);
-      memset(r, 0, n < kHeadZero ? n : kHeadZero);
+      const uintptr_t data = reinterpret_cast<uintptr_t>(r);
+      const uintptr_t used_end = data + n;
+      PageRange pages = full_pages(data, b->size - sizeof(Block));
+      size_t head = pages.begin > data ? pages.begin - data : 0;
+      if (head > n) head = n;
+      if (head) memset(r, 0, head);
+      const uintptr_t tail = pages.end > data ? pages.end : data;
+      if (used_end > tail) memset(reinterpret_cast<void*>(tail), 0, used_end - tail);
     } else {
       memset(r, 0, n);
     }
@@ -269,13 +297,14 @@ void* alloc(size_t n) { return alloc_impl(n, true); }
 void* alloc_raw(size_t n) { return alloc_impl(n, false); }
 
 void zero(void* p, size_t len) {
+  if (len == 0) return;
   uintptr_t a = reinterpret_cast<uintptr_t>(p), e = a + len;
-  uintptr_t pa = (a + 4095) & ~uintptr_t{4095}, pe = e & ~uintptr_t{4095};
-  if (pe <= pa) { memset(p, 0, len); return; }
-  memset(p, 0, pa - a);
-  if (madvise(reinterpret_cast<void*>(pa), pe - pa, MADV_REMOVE) != 0)
-    memset(reinterpret_cast<void*>(pa), 0, pe - pa);
-  memset(reinterpret_cast<void*>(pe), 0, e - pe);
+  PageRange pages = full_pages(a, len);
+  if (pages.end <= pages.begin) { memset(p, 0, len); return; }
+  memset(p, 0, pages.begin - a);
+  if (madvise(reinterpret_cast<void*>(pages.begin), pages.end - pages.begin, MADV_REMOVE) != 0)
+    memset(reinterpret_cast<void*>(pages.begin), 0, pages.end - pages.begin);
+  memset(reinterpret_cast<void*>(pages.end), 0, e - pages.end);
 }
 
 void free(void* p) {
@@ -286,8 +315,11 @@ void free(void* p) {
   // Give a large block's pages back to the memfd (before the lock: it is still the
   // caller's alone); the block stays reusable without re-faulting zeroed pages.
   bool punched = false;
-  if (!small && b->size > 4096) {
-    punched = madvise(reinterpret_cast<uint8_t*>(b) + 4096, b->size - 4096, MADV_REMOVE) == 0;
+  if (!small) {
+    PageRange pages = full_pages(reinterpret_cast<uintptr_t>(b) + sizeof(Block),
+                                 b->size - sizeof(Block));
+    if (pages.end > pages.begin)
+      punched = madvise(reinterpret_cast<void*>(pages.begin), pages.end - pages.begin, MADV_REMOVE) == 0;
   }
   if (small) {
     Hold h(g_hdr->classes[c].lock);
