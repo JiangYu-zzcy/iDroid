@@ -27,6 +27,7 @@
 
 #include "../../kernel/gen/trap_names.inc"
 #include "../../kernel/commpage.h"
+#include "../../kernel/darwin.h"
 #include "../../kernel/identity.h"
 #include "../../kernel/path.h"
 #include "../../kernel/proc.h"
@@ -36,6 +37,7 @@
 static std::string test_root = "/";
 static uint32_t route_addr;  // the IPv4 source address, 0 when there is no route
 static int route_source = -1;
+static uint64_t mock_time = 1000;
 
 namespace idroid {
 char g_exe_path[1024] = "/data/local/tmp/idroid/socktest";
@@ -90,7 +92,7 @@ int open_kev_socket() { return -1; }
 void on_fd_closed(int) {}
 }  // namespace wifi
 namespace commpage {
-uint64_t absolute_time() { return 1000; }
+uint64_t absolute_time() { return mock_time; }
 }  // namespace commpage
 namespace identity {
 bool ios() { return false; }
@@ -242,8 +244,19 @@ static void necp_monitor() {
         consume(first, true) && consume(second, true) && !readable(first) && !readable(second));
   int alias = dup(first);
   if (alias >= 0) trap::necp_duplicated(first, alias);
+  // A brief route loss stays up within the 15-second grace period, recovers quietly,
+  // and drops once the grace period expires.
+  route_addr = 0;
+  mock_time += 5 * commpage::kFrequency;
+  trap::necp_route_tick();
+  check("NECP transient route loss stays up", !readable(first) && !readable(second));
+  route_addr = 0x0a000002;
+  mock_time += 2 * commpage::kFrequency;
+  trap::necp_route_tick();
+  check("NECP transient route recovery stays quiet", !readable(first) && !readable(second));
   // No rename: the panel has stopped with an old network-v4 file in place.
   route_addr = 0;
+  mock_time += 15 * commpage::kFrequency;
   trap::necp_route_tick();
   check("NECP stale panel file", readable(first) && readable(second) && consume(second, false));
   trap::necp_before_fork();
@@ -262,6 +275,7 @@ static void necp_monitor() {
   close(first);
   int replacement = eventfd(0, EFD_NONBLOCK);
   check("NECP closed number reused", alias >= 0 && replacement == first);
+  mock_time += 15 * commpage::kFrequency;
   check("NECP disconnect reaches only live descriptors", publish_route(false) &&
         !readable(replacement) && readable(alias) && readable(second) && consume(alias, false));
   trap::net_fd_closed(alias);
@@ -318,6 +332,78 @@ int main() {
   close(server);
   close(client);
   close(listener);
+
+  // Verify Darwin socket options and batched sendmsg_x / recvmsg_x datagrams.
+  {
+    int u = static_cast<int>(call(B_socket, {2, SOCK_DGRAM, 0}).v0);
+    darwin_in(kAddr, 0, htonl(INADDR_LOOPBACK));
+    r = call(B_bind, {static_cast<uint64_t>(u), G(kAddr), 16});
+    *P<uint32_t>(kLen) = 16;
+    call(B_getsockname, {static_cast<uint64_t>(u), G(kAddr), G(kLen)});
+    check("UDP socket for batch/sockopt", u >= 0 && r.err == 0);
+
+    // Mapped IP_TTL, advisory IP_BOUND_IF, and unknown option rejection.
+    int ttl = 42, got = 0;
+    *P<int>(kData) = ttl;
+    r = call(B_setsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 4 /*IP_TTL*/, G(kData), sizeof(int)});
+    *P<uint32_t>(kLen) = sizeof(int);
+    auto r2 = call(B_getsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 4 /*IP_TTL*/, G(kData + 16), G(kLen)});
+    got = *P<int>(kData + 16);
+    check("IP_TTL round trip", r.err == 0 && r2.err == 0 && got == ttl);
+
+    *P<int>(kData) = 4;
+    r = call(B_setsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 25 /*IP_BOUND_IF*/, G(kData), sizeof(int)});
+    *P<uint32_t>(kLen) = sizeof(int);
+    r2 = call(B_getsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 25 /*IP_BOUND_IF*/, G(kData + 16), G(kLen)});
+    check("advisory IP_BOUND_IF", r.err == 0 && r2.err == 0 && *P<int>(kData + 16) == 0);
+
+    r = call(B_setsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 0x7f, G(kData), sizeof(int)});
+    *P<uint32_t>(kLen) = sizeof(int);
+    r2 = call(B_getsockopt, {static_cast<uint64_t>(u), IPPROTO_IP, 0x7f, G(kData + 16), G(kLen)});
+    check("unknown sockopt refused", r.err == darwin::ENOPROTOOPT_ && r2.err == darwin::ENOPROTOOPT_);
+
+    // sendmsg_x sends 2 datagrams; recvmsg_x with 3 slots receives 2 without blocking on the 3rd.
+    struct MsghdrX {
+      uint64_t name;
+      uint32_t name_len, pad0;
+      uint64_t iov;
+      int32_t count, pad1;
+      uint64_t control;
+      uint32_t control_len, flags;
+      uint64_t datalen;
+    };
+    static_assert(sizeof(MsghdrX) == 56);
+    memcpy(gmem + 4096, "hello", 5);
+    memcpy(gmem + 4112, "world!", 6);
+    auto* siov = P<iovec>(4200);
+    siov[0] = {gmem + 4096, 5};
+    siov[1] = {gmem + 4112, 6};
+    auto* smsg = P<MsghdrX>(4400);
+    memset(smsg, 0, 2 * sizeof(MsghdrX));
+    for (int i = 0; i < 2; ++i) {
+      smsg[i].name = G(kAddr);
+      smsg[i].name_len = 16;
+      smsg[i].iov = G(4200 + i * sizeof(iovec));
+      smsg[i].count = 1;
+    }
+    r = call(B_sendmsg_x, {static_cast<uint64_t>(u), G(4400), 2, 0});
+    check("sendmsg_x batch of 2", r.err == 0 && r.v0 == 2 && smsg[0].datalen == 5 && smsg[1].datalen == 6);
+
+    memset(gmem + 4608, 0, 64);
+    auto* riov = P<iovec>(4736);
+    for (int i = 0; i < 3; ++i) riov[i] = {gmem + 4608 + i * 16, 16};
+    auto* rmsg = P<MsghdrX>(4864);
+    memset(rmsg, 0, 3 * sizeof(MsghdrX));
+    for (int i = 0; i < 3; ++i) {
+      rmsg[i].iov = G(4736 + i * sizeof(iovec));
+      rmsg[i].count = 1;
+    }
+    r = call(B_recvmsg_x, {static_cast<uint64_t>(u), G(4864), 3, 0});
+    check("recvmsg_x partial batch of 2/3",
+          r.err == 0 && r.v0 == 2 && rmsg[0].datalen == 5 && rmsg[1].datalen == 6 &&
+          memcmp(gmem + 4608, "hello", 5) == 0 && memcmp(gmem + 4624, "world!", 6) == 0);
+    close(u);
+  }
 
   // Verify ntstat control socket subscription, REM_SRC suppression, and Exec peer cleanup.
   {
