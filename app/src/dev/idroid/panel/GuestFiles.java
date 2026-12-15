@@ -90,6 +90,8 @@ final class GuestFiles {
         try {
             // With a "Back Ultra Wide Camera": the back camera at its widest zoom (0.6x on a Galaxy S24 Ultra).
             org.json.JSONObject lenses = CameraLink.capabilities(c);
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                    .putBoolean(CameraLink.HAS_WIDE, lenses.has(CameraLink.ULTRA_WIDE)).apply();
             File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
             android.util.AtomicFile file = new android.util.AtomicFile(inventory);
             FileOutputStream out = file.startWrite();

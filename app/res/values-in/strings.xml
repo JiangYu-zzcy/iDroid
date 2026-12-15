@@ -201,6 +201,8 @@
     <string name="settings_nav_bar_off">Disembunyikan; geser dari tepi bawah untuk memunculkannya lagi</string>
     <string name="settings_camera">Kamera iPhone</string>
     <string name="settings_camera_detail">Nonaktifkan untuk mengurangi penggunaan memori dan GPU saat kamera tidak diperlukan. Berlaku saat iOS dimulai berikutnya.</string>
+    <string name="camera_wide">Utamakan ultralebar</string>
+    <string name="camera_wide_detail">Gunakan sudut terlebar saat kamera belakang iPhone dibuka lagi. Label zoom di iOS tetap sama.</string>
     <string name="settings_pip">Picture-in-picture</string>
     <string name="settings_pip_on">Tampilkan %1$s dalam jendela kecil saat Anda kembali ke layar utama Android</string>
     <string name="settings_pip_off">Pindahkan %1$s ke latar belakang saat Anda kembali ke layar utama Android</string>

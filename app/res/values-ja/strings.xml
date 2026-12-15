@@ -200,6 +200,8 @@
     <string name="settings_nav_bar_off">非表示。画面下端からのスワイプで再表示されることがあります</string>
     <string name="settings_camera">iPhone のカメラ</string>
     <string name="settings_camera_detail">カメラが不要なときはオフにすると、メモリと GPU の使用量を抑えられます。次回の iOS 起動時に反映されます。</string>
+    <string name="camera_wide">超広角を優先</string>
+    <string name="camera_wide_detail">次に iPhone の背面カメラを開くときに最も広い画角を使います。iOS のズーム表示は変わりません。</string>
     <string name="settings_pip">ピクチャーインピクチャー</string>
     <string name="settings_pip_on">Android のホームに戻ったとき、%1$s を小窓で表示します</string>
     <string name="settings_pip_off">Android のホームに戻ったとき、%1$s をバックグラウンドに移行します</string>

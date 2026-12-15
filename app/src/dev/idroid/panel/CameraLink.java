@@ -41,6 +41,8 @@ import org.json.JSONException;
 /** Foreground Android endpoint for the guest capture service's camera streams. */
 final class CameraLink implements Closeable {
     static final String ENABLED = "iphone_camera_enabled";
+    static final String HAS_WIDE = "camera_has_ultra_wide";
+    static final String PREFER_WIDE = "iphone_prefer_ultra_wide";
     static final int REQUEST = 71;
     private final Activity activity;
     private final HandlerThread thread = new HandlerThread("camera-frames");
@@ -194,7 +196,12 @@ final class CameraLink implements Closeable {
                 if (!Integer.valueOf(facing).equals(info.get(CameraCharacteristics.LENS_FACING))) continue;
                 Size[] sizes = yuvSizes(info);
                 if (sizes == null || stillSize(activity, info, sizes) == null) continue;
-                Float zoom = client.wide ? widestZoom(info) : null;
+                // Some guests offer only 1x and 2x even when the profile has both lenses.
+                // Use the same logical camera for preview and stills. A stale preference
+                // must never prevent the ordinary back stream from opening.
+                boolean preferWide = !client.front && Device.current(activity) == Device.PHONE
+                        && activity.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PREFER_WIDE, false);
+                Float zoom = client.wide || preferWide ? widestZoom(info) : null;
                 if (client.wide && zoom == null) continue;
                 Integer mount = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
                 int degrees = mount == null ? 0 : (mount + 270) % 360;
@@ -516,7 +523,8 @@ final class CameraLink implements Closeable {
                         client.sentStill = new Size(still.getWidth(), still.getHeight());
                     }
                     Log.i("iDroidCamera", "Camera2 " + camera.getId() + " preview " + reader.getWidth() + "x" +
-                          reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation);
+                          reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation
+                          + (zoomRatio == null ? "" : " zoom " + zoomRatio));
                     configured.setRepeatingRequest(preview, null, handler);
                 } catch (CameraAccessException | IllegalStateException e) { lose(); }
                 catch (IOException e) { disconnect(client.socket); }

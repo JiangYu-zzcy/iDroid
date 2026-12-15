@@ -205,6 +205,8 @@
     <string name="settings_nav_bar_off">隐藏；从底部边缘滑动可能会让它重新出现</string>
     <string name="settings_camera">iPhone 相机</string>
     <string name="settings_camera_detail">不使用相机时可关闭此功能，减少内存和 GPU 占用。下次启动 iOS 时生效。</string>
+    <string name="camera_wide">优先使用超广角</string>
+    <string name="camera_wide_detail">下次打开 iPhone 后置相机时使用最广视角。iOS 中的变焦标签保持不变。</string>
     <string name="settings_pip">画中画</string>
     <string name="settings_pip_on">返回安卓桌面时，在小窗中显示 %1$s</string>
     <string name="settings_pip_off">返回安卓桌面时，将 %1$s 放到后台</string>

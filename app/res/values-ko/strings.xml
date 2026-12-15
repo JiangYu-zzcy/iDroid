@@ -232,6 +232,8 @@
     <string name="settings_nav_bar_off">숨김. 아래 가장자리에서 쓸면 다시 나타낼 수 있습니다</string>
     <string name="settings_camera">iPhone 카메라</string>
     <string name="settings_camera_detail">카메라가 필요 없으면 꺼서 메모리와 GPU 사용량을 줄이세요. iOS를 다음에 시작할 때 적용됩니다.</string>
+    <string name="camera_wide">초광각 우선 사용</string>
+    <string name="camera_wide_detail">다음에 iPhone 후면 카메라를 열 때 가장 넓은 화각을 사용합니다. iOS 확대 표시에는 변화가 없습니다.</string>
     <string name="settings_pip">PIP(화면 속 화면)</string>
     <string name="settings_pip_on">Android에서 홈으로 갈 때 %1$s 화면을 작은 창으로 표시</string>
     <string name="settings_pip_off">Android에서 홈으로 갈 때 %1$s 화면을 백그라운드로 보내기</string>
