@@ -15,12 +15,12 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v20\n"
+const launchdPruneVersion = "p1-2-v21\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
 // Apple Watch/Vision companion services, always-crashing daemons, background telemetry /
-// proactive / Duet schedulers, and non-essential system services (HomeKit, Siri/AI,
+// proactive / Duet schedulers, and non-essential system services (Siri/AI,
 // cellular/telephony, iCloud/Apple ID/Store/Wallet, Find My/Health, Screen Time/MDM,
 // Continuity/AirDrop, widgets/Spotlight) that no foreground iOS app depends on.
 //
@@ -135,8 +135,7 @@ var launchdDisabledLabels = []string{
 	"com.apple.activityawardsd",
 	"com.apple.activitysharingd",
 
-	// HomeKit / Thread.
-	"com.apple.homed",
+	// Thread.
 	"com.apple.ThreadCommissionerService",
 
 	// Siri / Speech / AI / MicroLocation / AppIntents.
@@ -311,7 +310,9 @@ var accountServiceLabels = []string{
 //	com.apple.dmd: ScreenTimeAgent opens a DMFConnection (CATXPCTransport) to com.apple.dmd
 //	and reconnects without a pause when that connection is invalidated: with dmd missing,
 //	ScreenTimeAgent and launchd together kept one processor busy for as long as iOS ran.
+//	com.apple.homed: Home needs the HomeKit service to finish loading its first screen.
 var launchdReenabledLabels = append([]string{
+	"com.apple.homed",
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
 	"com.apple.nanoregistrylaunchd",
@@ -506,6 +507,7 @@ var watchOwnLabels = map[string]bool{
 // and here the guest reads the host's counter, whose rate is the host's. locationd: a watch's
 // registry has no motion sensors to serve (registry.go), and it was never run there.
 var watchDisabledLabels = []string{
+	"com.apple.homed",
 	"com.apple.healthlited",
 	"com.apple.locationd",
 }
