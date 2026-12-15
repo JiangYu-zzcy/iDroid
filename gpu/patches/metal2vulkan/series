@@ -43,3 +43,4 @@ Without-raster-order-restart-before-a-split-fetch-dr.patch
 Wait-for-GPU-submissions-via-SYNC_FD-eventfd-on-Linu.patch
 Runtime-expose-writable-vertex-fragment-buffer-slot-.patch
 Allow-unordered-in-place-shader-blends-on-RGB10A8_2P.patch
+Shader-blend-two-plane-XR10-and-BGR10_XR-through-fet.patch
