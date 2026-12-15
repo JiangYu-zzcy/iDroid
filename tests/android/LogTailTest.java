@@ -49,7 +49,35 @@ public class LogTailTest {
         });
     }
 
+    private static void previousBoot() throws IOException {
+        File dir = Files.createTempDirectory("boot").toFile();
+        File log = new File(dir, "ikernel.log");
+        File previous = new File(dir, "ikernel.previous.log");
+        try {
+            byte[] large = new byte[65540];
+            large[3] = '\n';
+            large[large.length - 2] = '\n';
+            large[large.length - 1] = 'a';
+            Files.write(log.toPath(), large);
+            LogShare.beforeBoot(dir);
+            if (previous.length() != 65536) throw new AssertionError("exact line boundary");
+            large[3] = 'x';
+            Files.write(log.toPath(), large);
+            LogShare.beforeBoot(dir);
+            if (previous.length() != 1 || Files.readAllBytes(previous.toPath())[0] != 'a')
+                throw new AssertionError("partial line");
+            Files.delete(log.toPath());
+            LogShare.beforeBoot(dir);
+            if (previous.exists()) throw new AssertionError("stale boot");
+        } finally {
+            log.delete();
+            previous.delete();
+            dir.delete();
+        }
+    }
+
     private static void rotation() throws IOException {
+        previousBoot();
         File dir = Files.createTempDirectory("share").toFile();
         try {
             File first = archive(dir, 1);

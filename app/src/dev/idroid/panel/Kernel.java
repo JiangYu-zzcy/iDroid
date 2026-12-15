@@ -202,6 +202,7 @@ final class Kernel {
             if (video != null) cmd.addAll(beforeExtra, decoders);
         }
         try {
+            LogShare.beforeBoot(home);
             process = new ProcessBuilder(cmd)
                     .directory(home)
                     .redirectErrorStream(true)
