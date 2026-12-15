@@ -278,6 +278,16 @@
     <string name="update_failed">检查失败：%1$s</string>
 
     <string name="diag_title">启动与显示诊断</string>
+    <string name="boot_preparing">正在准备 iOS · %1$d 秒</string>
+    <string name="boot_panel">等待连接显示面板 · %1$d 秒</string>
+    <string name="boot_frame">等待首帧画面 · %1$d 秒</string>
+    <string name="boot_home">等待桌面就绪信号 · %1$d 秒</string>
+    <string name="boot_help">%1$s\n查看诊断</string>
+    <string name="boot_wait">继续等待</string>
+    <string name="boot_hide">本次隐藏</string>
+    <string name="boot_restart">重启 iOS</string>
+    <string name="boot_confirm">首次启动可能需要几分钟。强制重启可能丢失未保存的内容。本次启动摘要将保存在本机，可在「启动与显示诊断」中查看。</string>
+    <string name="boot_previous">上次重启前的记录</string>
     <string name="diag_none">本次应用运行期间没有本地启动记录。</string>
     <string name="diag_ended">已结束</string>
     <string name="diag_host">可用内存  %1$d / %2$d MiB\n安卓温控状态  %3$s</string>

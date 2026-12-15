@@ -3,7 +3,55 @@
 package dev.idroid.panel;
 
 public class BootStatsTest {
+    private static void expect(BootStats b, long at, BootStats.Waiting expected) {
+        if (b.help(at) != expected)
+            throw new AssertionError("at " + at + " expected " + expected + " got " + b.help(at));
+    }
+
+    private static void slowBoot() {
+        BootStats phone = new BootStats(100, 70);
+        expect(phone, 999999, null);  // other devices and custom programs never opt in
+        phone.watchPhone(false);
+        expect(phone, 60099, null);
+        expect(phone, 60100, BootStats.Waiting.PREPARATION);
+        phone.launched = 61000;
+        expect(phone, 62000, BootStats.Waiting.PANEL);
+        phone.connection(63000);
+        phone.sample(64000, 70, 60);  // frames of an earlier guest do not count
+        expect(phone, 64000, BootStats.Waiting.FRAME);
+        phone.sample(65000, 71, 60);
+        expect(phone, 65000, BootStats.Waiting.HOME);
+        phone.home(66000);
+        phone.sample(300000, 71, 60);  // a static Home Screen
+        expect(phone, 300000, null);
+
+        BootStats first = new BootStats(100, 0);
+        first.watchPhone(true);
+        first.launched = 1000;
+        first.resume(179000, 99);
+        expect(first, 180099, null);
+        expect(first, 180100, BootStats.Waiting.PANEL);
+        if (!first.beginRestart(180100) || first.beginRestart(180100)) throw new AssertionError();
+        expect(first, 180101, null);
+        BootStats replacement = new BootStats(181000, 0);
+        replacement.watchPhone(false);
+        expect(replacement, 241000, BootStats.Waiting.PREPARATION);
+        if (replacement.beginRestart(241000)) throw new AssertionError("cannot stop preparation");
+        expect(first, 241000, null);
+        first.endRestart();
+        expect(first, 241001, BootStats.Waiting.PANEL);
+        first.dismissHelp();
+        expect(first, 500000, null);
+
+        BootStats next = new BootStats(500000, 0);
+        next.watchPhone(false);
+        expect(next, 560000, BootStats.Waiting.PREPARATION);
+        next.failed = true;
+        expect(next, 560001, null);
+    }
+
     public static void main(String[] args) {
+        slowBoot();
         if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--root", "dir", "--gpu", "@host")))
             throw new AssertionError("GPU host");
         if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--no-qos-nice", "--gpu", "@host")))

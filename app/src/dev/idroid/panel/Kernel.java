@@ -77,6 +77,11 @@ final class Kernel {
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
         OrientationLockSync.forget(c);
         new InstallJobs(home).discardPreviews();
+        String panelSocket = PanelLink.socketPath(c).getPath();
+        Device device = Device.current(c);
+        java.util.List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
+        if (device == Device.PHONE && program.isEmpty() && panelEnabled(extra, panelSocket))
+            boot.watchPhone(Setup.firstBoot(c));
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         java.util.List<String> cmd = new java.util.ArrayList<>();
         cmd.add(ikernel);
@@ -88,10 +93,9 @@ final class Kernel {
         cmd.add("--panel-port");
         cmd.add("0");
         cmd.add("--panel-socket");
-        cmd.add(PanelLink.socketPath(c).getPath());
+        cmd.add(panelSocket);
         cmd.add("--audio-socket");
         cmd.add(AudioLink.socketPath(c).getPath());
-        Device device = Device.current(c);
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--torch-socket");
@@ -163,7 +167,6 @@ final class Kernel {
         cmd.addAll(extra);
         boolean requestsGpu = BootStats.requestsGpu(cmd);
         if (device.ios()) Locales.apply(c, new File(home, "root"));  // Android's languages, region, clock format
-        java.util.List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         File ended = new File(home, "ikernel.reboot");
         ended.delete();  // what an earlier system said as it ended
@@ -368,11 +371,36 @@ final class Kernel {
         return FirmwareInstall.deleteTree(trash(c));
     }
 
+    /** Whether ikernel.args leaves the app's own panel socket enabled. */
+    private static boolean panelEnabled(java.util.List<String> extra, String expected) {
+        String socket = expected;
+        for (int i = 0; i + 1 < extra.size(); ) {
+            String option = extra.get(i++);
+            if (!option.startsWith("-")) break;
+            if ("--no-qos-nice".equals(option)) continue;
+            String value = extra.get(i++);
+            if ("--panel-socket".equals(option)) socket = value;
+        }
+        return expected.equals(socket);
+    }
+
     /** Finish a requested restart even if its activity goes away while the guest stops. */
     static synchronized void restartPhone(Context c) {
         if (Device.current(c) != Device.PHONE || !hasFirmware(c)) return;
         switchTo(c, Device.PHONE);
         boot(c);
+    }
+
+    /** Recheck the confirmed boot under the switch lock. The Home signal can beat its observer. */
+    static synchronized boolean restartWaitingPhone(Context c, BootStats expected) {
+        if (expected == null || expected != stats || process == null || process != expected.child
+                || Device.current(c) != Device.PHONE || !hasFirmware(c)) return false;
+        String report = BootDiagnostics.summary(c, expected);
+        if (expected.waiting(android.os.SystemClock.elapsedRealtime()) == null || HomeReady.isSince(c, 0))
+            return false;
+        BootDiagnostics.keepPrevious(c, report);
+        restartPhone(c);
+        return true;
     }
 
     /** Restarts macOS with freshly resolved panel geometry when desktop settings change. */
