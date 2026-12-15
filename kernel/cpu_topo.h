@@ -177,4 +177,24 @@ inline const Info& info() {
   return g_info;
 }
 
+// Maximum thread parallelism for BSDTHREAD_CTL_QOS_MAX_PARALLELISM (cmd 0x800).
+// Matches XNU's bsdthread_get_max_parallelism: qos is THREAD_QOS_* (0 for
+// REALTIME, 1..6 otherwise); flags bits are COUNT_LOGICAL (0x1), REALTIME (0x2),
+// and CLUSTER_SHARED_RSRC (0x4, unsupported without cluster-shared units).
+// Returns >= 1 on success, -1 for EINVAL, or -2 for ENOTSUP.
+inline int qos_max_parallelism(const Info& t, uint64_t qos, uint64_t flags) {
+  constexpr uint64_t kCountLogical = 0x1;
+  constexpr uint64_t kRealtime = 0x2;
+  constexpr uint64_t kClusterShared = 0x4;
+  if (flags & ~(kCountLogical | kRealtime | kClusterShared)) return -1;
+  if (flags & kClusterShared) return -2;
+  if (flags & kRealtime) {
+    if (qos != 0) return -1;
+    return t.heterogeneous ? t.p_cpus : t.total;
+  }
+  if (qos < 1 || qos > 6) return -1;
+  if (t.heterogeneous && qos <= 2) return t.e_cpus;
+  return t.total;
+}
+
 }  // namespace idroid::cpu_topo

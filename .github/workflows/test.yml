@@ -172,6 +172,7 @@ jobs:
             app/src/dev/idroid/panel/ScrollPacing.java tests/android/ScrollPacingTest.java \
             app/src/dev/idroid/panel/MacKeyMap.java tests/android/MacKeyMapTest.java \
             app/src/dev/idroid/panel/ExternalTrackpad.java tests/android/ExternalTrackpadTest.java \
+            app/src/dev/idroid/panel/AvcProtocol.java tests/android/AvcProtocolTest.java \
             app/src/dev/idroid/panel/TorchLinkState.java tests/host/TorchLinkTest.java \
             app/src/dev/idroid/panel/FirmwareChunkLog.java tests/host/FirmwareChunkLogTest.java \
             app/src/dev/idroid/panel/IpaPayload.java app/src/dev/idroid/panel/IpaSpace.java \
@@ -183,11 +184,20 @@ jobs:
             app/src/dev/idroid/panel/PanelOutbox.java tests/host/PanelOutboxTest.java \
             app/src/dev/idroid/panel/OrientationLockSyncState.java tests/host/OrientationLockSyncTest.java \
             app/src/dev/idroid/panel/IosFileTree.java tests/host/IosFileTreeTest.java \
-            app/src/dev/idroid/panel/FirmwareStaging.java tests/host/FirmwareStagingTest.java
+            app/src/dev/idroid/panel/FirmwareStaging.java tests/host/FirmwareStagingTest.java \
+            app/src/dev/idroid/panel/AppCrashes.java tests/android/AppCrashesTest.java \
+            app/src/dev/idroid/panel/BootStats.java tests/android/BootStatsTest.java \
+            app/src/dev/idroid/panel/CameraYuv.java tests/android/CameraYuvTest.java \
+            app/src/dev/idroid/panel/ExitSummary.java tests/android/ExitSummaryTest.java \
+            app/src/dev/idroid/panel/HapticDetector.java tests/android/HapticDetectorTest.java \
+            app/src/dev/idroid/panel/NetworkReport.java tests/android/NetworkReportTest.java \
+            app/src/dev/idroid/panel/NetworkSummary.java tests/host/NetworkSummaryTest.java
           for cls in PhoneDisplayTest PosterCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
-                     ExternalTrackpadTest TorchLinkTest FirmwareChunkLogTest IpaSpaceTest IpaPayloadTest \
+                     ExternalTrackpadTest AvcProtocolTest TorchLinkTest FirmwareChunkLogTest IpaSpaceTest IpaPayloadTest \
                      InstallJobsTest MotionAxesTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest \
-                     OrientationLockSyncTest IosFileTreeTest FirmwareStagingTest; do
+                     OrientationLockSyncTest IosFileTreeTest FirmwareStagingTest AppCrashesTest \
+                     BootStatsTest CameraYuvTest ExitSummaryTest HapticDetectorTest NetworkReportTest \
+                     NetworkSummaryTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
 

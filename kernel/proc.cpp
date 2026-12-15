@@ -66,9 +66,14 @@ pid_t fork_guest() {
   fileport::before_fork();
   trap::necp_before_fork();
   gpu::before_fork();
+  probes_before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
-  if (child == 0) path::fork_child();
+  probes_after_fork();
+  if (child == 0) {
+    shm::reset_after_fork();
+    path::fork_child();
+  }
   gpu::after_fork(child == 0);
   trap::necp_after_fork();
   fileport::after_fork(child == 0);
@@ -496,21 +501,28 @@ void stay_if_ending() {
 void on_exit(int status) {
   int none = 0;
   if (!g_ending.compare_exchange_strong(none, gettid(), std::memory_order_acq_rel)) stay_if_ending();
-  if (!g) return;
-  if (self().pid == 1 || log_on(Log::kLoad))
-    logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
-  {
-    shm::Hold h(g->lock);
-    self().status = status;
-    self().exited = true;  // its task slot may be reused; the entry waits for the reaper
-    if (Proc* parent = by_pid(self().ppid))
-      __atomic_store_n(&parent->child_exited, 1, __ATOMIC_RELEASE);
+  if (g) {
+    if (self().pid == 1 || log_on(Log::kLoad))
+      logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
+    {
+      shm::Hold h(g->lock);
+      self().status = status;
+      self().exited = true;  // its task slot may be reused; the entry waits for the reaper
+      if (Proc* parent = by_pid(self().ppid))
+        __atomic_store_n(&parent->child_exited, 1, __ATOMIC_RELEASE);
+    }
+    shm::wake_all(&g->events);
+    torch::on_process_exit();
+    ipc::task_destroy(self().task, self().pid);
+    {
+      shm::Hold h(g->lock);
+      self().task_gone = true;
+    }
   }
-  shm::wake_all(&g->events);
-  torch::on_process_exit();
-  ipc::task_destroy(self().task, self().pid);
-  shm::Hold h(g->lock);
-  self().task_gone = true;
+  // Drain sibling threads off shared locks right before _exit() ends the host process.
+  // Running this last avoids inverting against process-local locks taken above (such as
+  // torch::on_process_exit or fileport::port_gone).
+  shm::quiesce_others();
 }
 
 // Host memory pressure as the guest's memorystatus level (kern.memorystatus_level,

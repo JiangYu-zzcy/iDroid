@@ -166,6 +166,47 @@ int main() {
            live.heterogeneous ? 1 : 0, live.p_cpus, live.e_cpus);
   }
 
+  // 9. qos_max_parallelism (BSDTHREAD_CTL_QOS_MAX_PARALLELISM)
+  {
+    const cpu_topo::Policy p26[] = {
+        make_policy(3628800, "0-5"),
+        make_policy(4608000, "6-7"),
+    };
+    const cpu_topo::Info het = cpu_topo::classify(8, p26, 2);
+    check(cpu_topo::qos_max_parallelism(het, 0, 0x3) == 2,
+          "het 2P+6E realtime returns p_cpus");
+    check(cpu_topo::qos_max_parallelism(het, 0, 0x2) == 2,
+          "het 2P+6E realtime physical returns p_cpus");
+    check(cpu_topo::qos_max_parallelism(het, 0, 0x6) == -2 &&
+              cpu_topo::qos_max_parallelism(het, 0, 0x7) == -2,
+          "het 2P+6E realtime cluster-shared returns ENOTSUP (-2)");
+    check(cpu_topo::qos_max_parallelism(het, 1, 0x1) == 6 &&
+              cpu_topo::qos_max_parallelism(het, 2, 0x1) == 6,
+          "het 2P+6E maintenance/background return e_cpus");
+    check(cpu_topo::qos_max_parallelism(het, 3, 0x1) == 8 &&
+              cpu_topo::qos_max_parallelism(het, 4, 0x1) == 8 &&
+              cpu_topo::qos_max_parallelism(het, 5, 0x1) == 8 &&
+              cpu_topo::qos_max_parallelism(het, 6, 0x1) == 8,
+          "het 2P+6E utility..user_interactive return total");
+    check(cpu_topo::qos_max_parallelism(het, 2, 0x5) == -2 &&
+              cpu_topo::qos_max_parallelism(het, 3, 0x5) == -2 &&
+              cpu_topo::qos_max_parallelism(het, 6, 0x4) == -2,
+          "het 2P+6E cluster-shared returns ENOTSUP (-2)");
+
+    const cpu_topo::Info hom = cpu_topo::classify(8, nullptr, 0);
+    check(cpu_topo::qos_max_parallelism(hom, 0, 0x3) == 8 &&
+              cpu_topo::qos_max_parallelism(hom, 1, 0x1) == 8 &&
+              cpu_topo::qos_max_parallelism(hom, 6, 0x1) == 8 &&
+              cpu_topo::qos_max_parallelism(hom, 6, 0x5) == -2,
+          "hom 8-core returns total and cluster-shared ENOTSUP (-2)");
+
+    check(cpu_topo::qos_max_parallelism(het, 0, 0x8) == -1 &&
+              cpu_topo::qos_max_parallelism(het, 1, 0x2) == -1 &&
+              cpu_topo::qos_max_parallelism(het, 0, 0x1) == -1 &&
+              cpu_topo::qos_max_parallelism(het, 7, 0x1) == -1,
+          "invalid flags or qos return -1");
+  }
+
   printf("cputopotest: %s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;
 }

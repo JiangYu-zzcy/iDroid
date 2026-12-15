@@ -1601,15 +1601,32 @@ func ensureMacFramebufferPrefs(root string) error {
 // ensureMacDisplayOverride writes a display override plist matching IOMobileFramebufferShim's
 // Apple display ID (0x0610 / 0xA045) so CoreDisplay exposes 2.0x HiDPI modes for desktop
 // and phone-aspect panel geometries instead of restricting scaling to 1.0x.
+//
+// CoreDisplay picks as the default the mode whose logical width is closest to
+// target-default-ppmm / 2 points per millimetre across the panel's physical width
+// (GetDisplayArea), and for this Apple panel it offers the half-size 2.0x mode
+// (960x540 on 1920x1080) even with no scale-resolutions at all. 8.58 (4.29 pt/mm, the old
+// 13" MacBook Pro's 1280x800) therefore made 960x540 @ 2.0x the default on 1920x1080@160
+// (304.8 mm: 1308pt target, 348pt off against 612pt for the native 1920). 10.0 (5.0 pt/mm,
+// near today's 13" MacBook Air default of 1440x900) puts the boundary between the native
+// 1.0x and the half-size 2.0x mode at about 190 ppi: 1920x1080@160, 1920x1200@160 and
+// 1440x900@144 keep native 1.0x, 2560x1440@220 and 2560x1600@220 get 1280-point 2.0x, and
+// ~400 ppi phone panels get 2.0x as well.
+//
+// scale-resolutions lists only backing (pixel) sizes that are practical as 2.0x HiDPI:
+// desktop/tablet panels 2560px wide and up, and high-density phone panels. Nothing 1920px
+// wide or smaller may appear here: each entry also adds a 1.0x mode of that size, and on
+// 1920x1080@160 (1524pt target) a {1280, 720} entry would make 1280x720 @ 1.0x the default
+// (720p upscaled 1.5x).
 func ensureMacDisplayOverride(root string) error {
 	oldMask := syscall.Umask(0)
 	defer syscall.Umask(oldMask)
 
 	resolutions := [][2]uint32{
 		// 16:9 desktop
-		{3840, 2160}, {2880, 1620}, {2560, 1440}, {1920, 1080}, {1440, 810}, {1280, 720},
+		{3840, 2160}, {2880, 1620}, {2560, 1440},
 		// 16:10 laptop / tablet
-		{3840, 2400}, {2880, 1800}, {2560, 1600}, {1920, 1200}, {1680, 1050}, {1440, 900}, {1280, 800},
+		{3840, 2400}, {2880, 1800}, {2560, 1600},
 		// 21:9 ultrawide
 		{3440, 1440}, {2560, 1080},
 		// Phone screens
@@ -1628,7 +1645,7 @@ func ensureMacDisplayOverride(root string) error {
 		"DisplayProductID":            uint64(0xA045),
 		"DisplayProductName":          "Color LCD",
 		"IOGFlags":                    uint64(4),
-		"target-default-ppmm":         float64(8.58),
+		"target-default-ppmm":         float64(10.0),
 		"display-refresh-rate-policy": []byte{0, 0, 0, 0, 0, 0, 0, 1},
 		"scale-resolutions":           scales,
 	}

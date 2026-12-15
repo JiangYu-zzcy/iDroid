@@ -142,6 +142,8 @@ void log_guest_frames(uint64_t fp);
 void log_crash_messages();
 void probe_add(uint64_t addr, int hits, int reg = -1, int64_t off = 0, int64_t off2 = INT64_MIN);
 void probes_arm();
+void probes_before_fork();
+void probes_after_fork();
 void poke_add(uint64_t addr, uint32_t insn);
 void probes_enable(bool on);
 bool probes_configured();
