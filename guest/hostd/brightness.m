@@ -184,8 +184,8 @@ static void check_seed(void) {
   if (stat("/private/var/idroid/home-ready", &ready) != 0 || ready.st_mtime < g_started) return;
   struct stat st;
   if (stat("/private/var/idroid/brightness.set", &st) != 0) return;
-  if (g_seed_size == st.st_size && g_seed_seen.tv_sec == st.st_mtim.tv_sec &&
-      g_seed_seen.tv_nsec == st.st_mtim.tv_nsec)
+  if (g_seed_size == st.st_size && g_seed_seen.tv_sec == st.st_mtimespec.tv_sec &&
+      g_seed_seen.tv_nsec == st.st_mtimespec.tv_nsec)
     return;
   FILE* f = fopen("/private/var/idroid/brightness.set", "r");
   if (!f) return;
@@ -196,7 +196,7 @@ static void check_seed(void) {
   char* end = NULL;
   double v = strtod(text, &end);
   if (end == text || v < 0 || v > 1) return;
-  g_seed_seen = st.st_mtim;
+  g_seed_seen = st.st_mtimespec;
   g_seed_size = st.st_size;
   apply_host((float)v);
 }
