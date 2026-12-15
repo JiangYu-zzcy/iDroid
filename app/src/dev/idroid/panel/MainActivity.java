@@ -228,6 +228,18 @@ public final class MainActivity extends Activity {
             brightness = new Brightness(this);
             host.on(Brightness.FILE, brightness);  // iOS's brightness slider is this screen's
             modes = new SystemModes(this, host);
+            if (!android.provider.Settings.System.canWrite(this)
+                    && !getSharedPreferences("panel", MODE_PRIVATE).getBoolean("brightnessWriteAsked", false)) {
+                getSharedPreferences("panel", MODE_PRIVATE).edit().putBoolean("brightnessWriteAsked", true).apply();
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle(R.string.panel_brightness_system)
+                        .setMessage(R.string.panel_brightness_permission_message)
+                        .setPositiveButton(R.string.panel_brightness_permission_open, (d, w) ->
+                                startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                        android.net.Uri.parse("package:" + getPackageName()))))
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
+            }
         }
         if (watch) setContentView(withWatchCase(panel));
         else if (mac) {

@@ -5,4 +5,6 @@
     <string name="panel_brightness_system">同步 Android 系統亮度</string>
     <string name="panel_brightness_system_on">已允許修改系統設定：iOS 亮度也會改變 Android 螢幕亮度。</string>
     <string name="panel_brightness_system_off">未授權：點擊前往授予「修改系統設定」權限（未授權時只改變 iDroid 視窗亮度）。</string>
+    <string name="panel_brightness_permission_message">iOS 的亮度可以同時控制 Android 螢幕亮度。請給 iDroid 授予「修改系統設定」權限以啟用。</string>
+    <string name="panel_brightness_permission_open">去授權</string>
 </resources>

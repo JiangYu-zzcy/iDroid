@@ -5,4 +5,6 @@
     <string name="panel_brightness_system">Android システム明るさを同期</string>
     <string name="panel_brightness_system_on">システム設定の変更が許可されています: iOS の明るさが Android の画面の明るさにも反映されます。</string>
     <string name="panel_brightness_system_off">未許可: タップして「システム設定の変更」を許可してください（それまでは iDroid ウィンドウの明るさのみ変更）。</string>
+    <string name="panel_brightness_permission_message">iOS の明るさを Android の画面の明るさにも反映できます。有効にするには iDroid に「システム設定の変更」権限を許可してください。</string>
+    <string name="panel_brightness_permission_open">許可する</string>
 </resources>

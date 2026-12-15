@@ -5,4 +5,6 @@
     <string name="panel_brightness_system">Sync Android system brightness</string>
     <string name="panel_brightness_system_on">Allowed to modify system settings: iOS brightness also changes Android screen brightness.</string>
     <string name="panel_brightness_system_off">Not allowed: tap to grant Modify system settings (until then only the iDroid window brightness changes).</string>
+    <string name="panel_brightness_permission_message">iOS brightness can also control the Android screen brightness. Grant iDroid the Modify system settings permission to enable it.</string>
+    <string name="panel_brightness_permission_open">Grant access</string>
 </resources>
