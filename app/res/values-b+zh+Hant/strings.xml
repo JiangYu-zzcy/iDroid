@@ -193,6 +193,7 @@
     <string name="location_denied">未允許。如需在地圖中定位，請點一下此處，前往「權限 → 位置」，允許僅在使用 iDroid 時存取。</string>
     <string name="settings_camera">iPhone 相機</string>
     <string name="settings_camera_detail">不使用相機時可關閉此功能，減少記憶體和 GPU 佔用。下次啟動 iOS 時生效。</string>
+    <string name="camera_permission_off">請在 Android 的 iDroid 應用程式設定中允許使用相機。</string>
     <string name="camera_wide">優先使用超廣角</string>
     <string name="camera_wide_detail">下次開啟 iPhone 後置相機時使用最廣視角。iOS 中的變焦標籤維持不變。</string>
     <string name="settings_pip">畫中畫</string>

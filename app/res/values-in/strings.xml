@@ -204,6 +204,7 @@
     <string name="location_denied">Nonaktif. Untuk memakai lokasi di Peta, ketuk di sini dan buka Izin → Lokasi, lalu izinkan saat menggunakan iDroid.</string>
     <string name="settings_camera">Kamera iPhone</string>
     <string name="settings_camera_detail">Nonaktifkan untuk mengurangi penggunaan memori dan GPU saat kamera tidak diperlukan. Berlaku saat iOS dimulai berikutnya.</string>
+    <string name="camera_permission_off">Izinkan kamera di setelan aplikasi iDroid di Android.</string>
     <string name="camera_wide">Utamakan ultralebar</string>
     <string name="camera_wide_detail">Gunakan sudut terlebar saat kamera belakang iPhone dibuka lagi. Label zoom di iOS tetap sama.</string>
     <string name="settings_pip">Picture-in-picture</string>

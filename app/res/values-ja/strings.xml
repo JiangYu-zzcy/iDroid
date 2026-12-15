@@ -203,6 +203,7 @@
     <string name="location_denied">未許可。マップで現在地を使うには、ここをタップし「権限 → 位置情報」で iDroid の使用中のみ許可してください。</string>
     <string name="settings_camera">iPhone のカメラ</string>
     <string name="settings_camera_detail">カメラが不要なときはオフにすると、メモリと GPU の使用量を抑えられます。次回の iOS 起動時に反映されます。</string>
+    <string name="camera_permission_off">Android の iDroid 設定でカメラを許可してください。</string>
     <string name="camera_wide">超広角を優先</string>
     <string name="camera_wide_detail">次に iPhone の背面カメラを開くときに最も広い画角を使います。iOS のズーム表示は変わりません。</string>
     <string name="settings_pip">ピクチャーインピクチャー</string>

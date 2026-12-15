@@ -63,6 +63,7 @@ final class CameraLink implements Closeable {
         final boolean wide;
         // Camera handler only. Each shutter byte needs its own frame on a preview-only stream.
         int pendingPreviewShots;
+        boolean asked; // UI thread only, once per guest connection
         // The guest reads the frame sizes once, at the start of its connection: what it was
         // told, as the streams deliver them (before rotation), for every camera opened after.
         Size sentPreview, sentStill;
@@ -79,6 +80,7 @@ final class CameraLink implements Closeable {
     private volatile Client current;
     private volatile boolean closed;
     private volatile boolean paused;
+    private boolean requestingPermission; // UI thread only
     /** Android's camera went from under an open stream: open it again on the next resume. */
     private volatile boolean lost;
     private Client activeClient;
@@ -160,12 +162,7 @@ final class CameraLink implements Closeable {
                 disconnect(previous.socket);
             }
             Client active = client;
-            activity.runOnUiThread(() -> {
-                if (closed || current != active) return;
-                if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
-                    handler.post(() -> open(active));
-                else activity.requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST);
-            });
+            activity.runOnUiThread(() -> startWhenAllowed(active));
             while (socket.getInputStream().read() == 1)
                 handler.post(() -> captureStill(active));
         } catch (IOException e) {
@@ -184,15 +181,33 @@ final class CameraLink implements Closeable {
         }
     }
 
+    private void startWhenAllowed(Client client) {
+        if (closed || paused || current != client || requestingPermission) return;
+        if (granted()) handler.post(() -> open(client));
+        else if (!client.asked) {
+            client.asked = requestingPermission = true;
+            activity.requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST);
+        }
+    }
+
+    private boolean granted() {
+        return activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
     void permissionResult(boolean allowed) {
+        requestingPermission = false;
         Client client = current;
-        if (client == null) return;
+        if (closed || client == null) return;
+        client.asked = true;
         if (allowed) handler.post(() -> open(client));
-        else disconnect(client.socket);
+        // A denial must not cut the guest socket. The user can grant access in Android
+        // settings and return to the same preview without relaunching Camera.
+        else if (!paused) android.widget.Toast.makeText(activity, R.string.camera_permission_off,
+                android.widget.Toast.LENGTH_LONG).show();
     }
 
     private void open(Client client) {
-        if (closed || paused || current != client) return;
+        if (closed || paused || current != client || !granted()) return;
         releaseCamera();
         lost = false;
         handler.removeCallbacks(retry);
@@ -883,7 +898,7 @@ final class CameraLink implements Closeable {
         retries = errors = 0;
         Client client = current;
         Log.i("iDroidCamera", "resumed, " + (client != null ? "iOS connected" : "no stream"));
-        if (client != null) handler.post(() -> open(client));
+        if (client != null) startWhenAllowed(client);
     }
 
     private void releaseNow() {
