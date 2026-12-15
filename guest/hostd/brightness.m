@@ -155,18 +155,20 @@ static void apply_host(float v) {
   look();
   if (v < 0) v = 0;
   if (v > 1) v = 1;
-  BOOL done = NO;
+  BOOL property = NO, bks = NO;
   if (g_client && [g_client respondsToSelector:@selector(setProperty:forKey:)]) {
     NSString* key = g_key ? g_key : @"DisplayBrightness";
-    if ([(id)g_client setProperty:@(v) forKey:key]) done = YES;
-    if (!done && g_key && ![g_key isEqualToString:@"DisplayBrightness"])
-      done = [(id)g_client setProperty:@(v) forKey:@"DisplayBrightness"];
+    if ([(id)g_client setProperty:@(v) forKey:key]) property = YES;
+    if (!property && g_key && ![g_key isEqualToString:@"DisplayBrightness"])
+      property = [(id)g_client setProperty:@(v) forKey:@"DisplayBrightness"];
   }
-  if (!done && g_set) {
+  // CoreBrightness' property client can accept the write while backboardd's own brightness
+  // still needs the BackBoardServices call (the same one the slider path uses).
+  if (g_set) {
     g_set(v, 1);
-    done = YES;
+    bks = YES;
   }
-  idhost_log(kName, "host set %.3f%s", v, done ? "" : " (no setter)");
+  idhost_log(kName, "host set %.3f property=%d bks=%d", v, property, bks);
 }
 
 static void start(dispatch_queue_t queue) {
