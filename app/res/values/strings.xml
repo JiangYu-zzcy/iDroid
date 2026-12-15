@@ -267,6 +267,8 @@
     <string name="settings_performance_detail">Delivered frame rate, screen refresh and guest target</string>
     <string name="settings_feedback">Report a problem</string>
     <string name="settings_feedback_detail">On GitHub: a bug report, a question or an idea</string>
+    <string name="feedback_prefill">Open bug report with these details</string>
+    <string name="feedback_chooser">Choose on GitHub without sharing details</string>
     <string name="settings_logs">Share logs</string>
     <string name="settings_logs_detail">iOS\'s, the GPU\'s and the setup\'s logs, in a ZIP file</string>
     <string name="logs_collecting">Collecting the logs…</string>

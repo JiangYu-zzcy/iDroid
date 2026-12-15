@@ -249,6 +249,8 @@
     <string name="settings_turnip_sysmem">Fallback Sysmem</string>
     <string name="settings_feedback">Laporkan masalah</string>
     <string name="settings_feedback_detail">Di GitHub: laporan bug, pertanyaan, atau saran</string>
+    <string name="feedback_prefill">Buka laporan bug dengan info berikut</string>
+    <string name="feedback_chooser">Pilih di GitHub tanpa membagikan info perangkat</string>
     <string name="settings_logs">Bagikan log</string>
     <string name="settings_logs_detail">Log iOS, GPU, dan penyiapan dalam satu file ZIP</string>
     <string name="logs_collecting">Mengumpulkan log…</string>

@@ -225,6 +225,8 @@
     <string name="settings_turnip_sysmem">系統記憶體回退模式</string>
     <string name="settings_feedback">反饋問題</string>
     <string name="settings_feedback_detail">在 GitHub 上提交：問題報告、提問或建議</string>
+    <string name="feedback_prefill">使用以下資訊開啟問題表單</string>
+    <string name="feedback_chooser">不分享裝置資訊，前往 GitHub 選擇</string>
     <string name="settings_logs">分享日誌</string>
     <string name="settings_logs_detail">iOS、GPU 和安裝過程的日誌，打包成 ZIP 檔案</string>
     <string name="logs_collecting">正在收集日誌…</string>

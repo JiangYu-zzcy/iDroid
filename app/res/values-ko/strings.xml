@@ -124,6 +124,8 @@
     <string name="settings_update">업데이트 확인</string>
     <string name="settings_feedback">문제 신고</string>
     <string name="settings_feedback_detail">GitHub에서: 버그 신고, 질문 또는 아이디어</string>
+    <string name="feedback_prefill">아래 정보로 버그 신고 양식 열기</string>
+    <string name="feedback_chooser">기기 정보를 공유하지 않고 GitHub에서 선택</string>
     <string name="settings_logs">로그 공유</string>
     <string name="settings_logs_detail">iOS, GPU, 설치 과정의 로그를 ZIP 파일로</string>
     <string name="logs_collecting">로그를 모으는 중…</string>

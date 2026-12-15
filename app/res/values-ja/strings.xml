@@ -244,6 +244,8 @@
     <string name="settings_turnip_sysmem">Sysmem フォールバック</string>
     <string name="settings_feedback">問題を報告</string>
     <string name="settings_feedback_detail">GitHub でバグ報告・質問・アイデアを投稿</string>
+    <string name="feedback_prefill">以下の情報を入力してバグ報告を開く</string>
+    <string name="feedback_chooser">端末情報を共有せずに GitHub で選択</string>
     <string name="settings_logs">ログを共有</string>
     <string name="settings_logs_detail">iOS、GPU、セットアップのログを ZIP ファイルにまとめます</string>
     <string name="logs_collecting">ログを収集中…</string>

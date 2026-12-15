@@ -1557,13 +1557,25 @@ public final class SettingsActivity extends Activity {
         }, "logs").start();
     }
 
-    /**
-     * GitHub's chooser of what to open: the bug form (ISSUE_TEMPLATE/bug.yml), or Discussions
-     * for a question or an idea. Not issues/new with a text, which opens a blank issue past the
-     * form. The device's facts reach the report in the logs' device.txt.
-     */
     private void feedback() {
-        UpdateCheck.open(this, SOURCE + "/issues/new/choose");
+        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
+        String phone = Build.MANUFACTURER + " " + Build.MODEL + ", " + soc
+                + ", Android " + Build.VERSION.RELEASE;
+        String version = version();
+        // Show exactly what goes in the URL before leaving the app. Keep the chooser
+        // for questions, ideas and reports without device details.
+        String[] choices = {getString(R.string.feedback_prefill) + "\n" + version + " · " + phone,
+                getString(R.string.feedback_chooser)};
+        Dialogs.builder(this).setTitle(R.string.settings_feedback)
+                .setItems(choices, (dialog, which) -> {
+                    // Use the field ids in bug.yml. A body parameter bypasses the required form.
+                    String url = which == 0 ? android.net.Uri.parse(SOURCE + "/issues/new").buildUpon()
+                            .appendQueryParameter("template", "bug.yml")
+                            .appendQueryParameter("version", version)
+                            .appendQueryParameter("device", phone).build().toString()
+                            : SOURCE + "/issues/new/choose";
+                    UpdateCheck.open(this, url);
+                }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     /** This device and app, as a Markdown list: the logs' device.txt. */
