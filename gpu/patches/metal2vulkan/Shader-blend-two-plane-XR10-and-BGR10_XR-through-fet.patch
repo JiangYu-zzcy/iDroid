@@ -12,7 +12,6 @@ input attachments, but on a device with VK_EXT_attachment_feedback_loop_layout
 (Turnip on Adreno 7xx) the runtime gives a pass no input attachments, so the
 pipelines were still refused as TwoPlaneBlend and backboardd aborted as soon
 as a Home Screen widget was tapped.
-
 Where the profile enables AttachmentFeedbackLoopLayout and the variant takes
 no input attachment of the colour, plan_shader_blend() now reads the
 destination through the colour's own fetched element
@@ -23,22 +22,20 @@ between draws, as any [[color(n)]] read there is
 (PrecisionNote::UnorderedFetchWithinDraw). link::graphics accepts such a
 pipeline when its interface pushes those elements. An arrayed fetch is still
 refused, as is the bare form of a device without the feedback loop.
-
-SEMANTICS_VERSION 2436 -> 2437.
-
+SEMANTICS_VERSION 2469 -> 2470.
 Upstream-Status: Pending
 Signed-off-by: Xingjian <xingjian.zhang@qq.com>
 ---
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
- .../metal2vulkan/src/lower/fragment/color.rs  |  49 +++++++
+ .../metal2vulkan/src/lower/fragment/color.rs  |  49 ++++++++
  crates/metal2vulkan/src/lower/fragment/mod.rs |   2 +-
- .../lower/stage_io/extended_unorm_color.rs    |  87 +++++++++---
- .../src/pipeline/link/graphics.rs             |  30 +++-
- .../tests/engine_extended_range/targets.rs    | 134 ++++++++++++++----
- 6 files changed, 251 insertions(+), 53 deletions(-)
+ .../lower/stage_io/extended_unorm_color.rs    |  60 ++++++++--
+ .../src/pipeline/link/graphics.rs             |  34 +++++-
+ .../tests/engine_extended_range/targets.rs    | 113 +++++++++++++++---
+ 6 files changed, 229 insertions(+), 31 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 0ae222b..2be8a45 100644
+index 0ae222b522a99749fb37abd945470c7daca1e69e..2be8a45567a5e1412612382b55e3b5dfc2c287e2 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
@@ -51,7 +48,7 @@ index 0ae222b..2be8a45 100644
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
-index 7ff3284..617ed3b 100644
+index 7ff3284cfb8eed586d7840bbc5397f746de2a180..617ed3ba850e794c29558f347a54d1999dca91a2 100644
 --- a/crates/metal2vulkan/src/lower/fragment/color.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/color.rs
 @@ -430,6 +430,55 @@ fn texture_class(cx: &SelectCx<'_>, color: u32, form: Form) -> ImageHandleClass
@@ -111,7 +108,7 @@ index 7ff3284..617ed3b 100644
  pub(crate) fn texture_decl(class: ImageHandleClass) -> ImageDecl {
      ImageDecl {
 diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
-index b484d22..dd489a0 100644
+index b484d22cbdda1d6dcb843b9af9d9f15ffaed9ef3..dd489a0e82a506a8467e7cd4ec9ef6dccc7ab76d 100644
 --- a/crates/metal2vulkan/src/lower/fragment/mod.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
 @@ -40,7 +40,7 @@
@@ -124,7 +121,7 @@ index b484d22..dd489a0 100644
  mod discard;
  pub(crate) mod fetch;
 diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-index 2e9e586..3854589 100644
+index 2e9e5860dfcad34342f284fcfd18fe8624defb43..38545897c2a3db378515a9d9fed734fd6e0b82a4 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
 @@ -59,14 +59,27 @@ use crate::spirv::ir::{BinOp, ConvOp, GlslOp, Type};
@@ -228,7 +225,7 @@ index 2e9e586..3854589 100644
          let dst = clamped(fb, dst)?;
          let result = shader_blend_rgb(fb, b, v, dst)?;
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index 890f4f9..e79261d 100644
+index 890f4f97245968637ecfdf68d69dc68ca01a9803..e79261dea01ab7aec0b188b0b3194ad1bb02b19c 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
 @@ -427,10 +427,36 @@ pub fn graphics_state(
@@ -283,7 +280,7 @@ index 890f4f9..e79261d 100644
                                          .io
                                          .extended_unorm_colors
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-index 5b17314..dbc9e78 100644
+index 5b17314bd9d4e5179a81e0a988108ce33780a0ad..dbc9e78e59ae39fc43b81ef4312ea39005f2010f 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 @@ -330,6 +330,20 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
