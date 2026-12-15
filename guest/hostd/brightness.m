@@ -18,6 +18,8 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 static const char kName[] = "brightness";
@@ -171,17 +173,43 @@ static void apply_host(float v) {
   idhost_log(kName, "host set %.3f property=%d bks=%d", v, property, bks);
 }
 
+static time_t g_started;
+static struct timespec g_seed_seen;
+static off_t g_seed_size = -1;
+
+// Apply Android's brightness seed only after SpringBoard is up (home-ready is rewritten for
+// this boot). Calling CoreBrightness/BackBoardServices before backboardd is ready stalls boot.
+static void check_seed(void) {
+  struct stat ready;
+  if (stat("/private/var/idroid/home-ready", &ready) != 0 || ready.st_mtime < g_started) return;
+  struct stat st;
+  if (stat("/private/var/idroid/brightness.set", &st) != 0) return;
+  if (g_seed_size == st.st_size && g_seed_seen.tv_sec == st.st_mtim.tv_sec &&
+      g_seed_seen.tv_nsec == st.st_mtim.tv_nsec)
+    return;
+  FILE* f = fopen("/private/var/idroid/brightness.set", "r");
+  if (!f) return;
+  char text[64];
+  size_t n = fread(text, 1, sizeof text - 1, f);
+  fclose(f);
+  text[n] = 0;
+  char* end = NULL;
+  double v = strtod(text, &end);
+  if (end == text || v < 0 || v > 1) return;
+  g_seed_seen = st.st_mtim;
+  g_seed_size = st.st_size;
+  apply_host((float)v);
+}
+
 static void start(dispatch_queue_t queue) {
+  g_started = time(NULL);
   g_seq = (long long)time(NULL) * 1000;
   g_session = g_seq;
   idhost_every(queue, kPeriod, ^{
     publish(level());
   });
-  // The app seeds Android's real brightness at launch and when it comes back from Settings.
-  idhost_watch(queue, "brightness.set", 0.25, ^(const char* text) {
-    char* end = NULL;
-    double v = strtod(text, &end);
-    if (end != text && v >= 0 && v <= 1) apply_host((float)v);
+  idhost_every(queue, 0.5, ^{
+    check_seed();
   });
 }
 
