@@ -11,9 +11,10 @@ import java.nio.file.Files;
 
 /**
  * Each device has its own firmware (tools/fwprep/install.go lists the same members).
- * The iPhone uses files/ itself. Apple Watch, iPad and Mac use files/watch/, files/pad/
- * and files/mac/ respectively. The guide's welcome step or Settings selects one device at
- * a time and records its model in files/device, absent for the phone.
+ * The iPhone 14 uses files/ itself, the iPhone 15 files/phone15/, and Apple Watch, iPad
+ * and Mac files/watch/, files/pad/ and files/mac/ respectively. The guide's welcome step
+ * or Settings selects one device at a time and records its model in files/device, absent
+ * for the iPhone 14.
  */
 enum Device {
     PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.2.1", "24B156", null,
@@ -24,6 +25,19 @@ enum Device {
             new long[] {51588L, 2415919104L, 8388608000L},
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L, 1170f / 2532f, 1170),
+    /**
+     * iPhone 15 (D37AP, A16): same iOS 27.2.1 (24B156) build and two-image layout as the
+     * iPhone 14, with the Dynamic Island and a 1179 x 2556 display at 460 ppi. Its own
+     * subdirectory keeps a root and its data apart from the iPhone 14's.
+     */
+    PHONE15("iPhone15,4", "iPhone 15", "iPhone", "iOS", "27.2.1", "24B156", "phone15",
+            "https://updates.cdn-apple.com/2026FallFCS/7ae61ea0-4b3d-4500-8f81-66401029459f/"
+                    + "iPhone15,4_27.2.1_24B156_Restore.ipsw",
+            11582121925L,
+            new String[] {"Firmware/all_flash/DeviceTree.d37ap.im4p", "141-10531-234.dmg.aea", "141-09882-223.dmg.aea"},
+            new long[] {54246L, 2415919104L, 8522825728L},
+            new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
+            50_000_000_000L, 1179f / 2556f, 1179),
     /** Apple Watch Series 9, 41 mm. Its firmware has no OS cryptex: the shared cache is on the System volume. */
     WATCH("Watch7,1", "Apple Watch Series 9", "Apple Watch", "watchOS", "27.2", "24S118", "watch",
             "https://updates.cdn-apple.com/2026FallFCS/fullrestores/142-48899/8300757E-0764-4393-ACB8-F3B486BF7D19/"
@@ -114,7 +128,12 @@ enum Device {
      * of the App Store's kind, and room for iDroid's own daemons, which are built for it.
      */
     boolean ios() {
-        return this == PHONE || this == PAD;
+        return phone() || this == PAD;
+    }
+
+    /** Whether this is an iPhone profile (the iPhone 14 or the iPhone 15). */
+    boolean phone() {
+        return this == PHONE || this == PHONE15;
     }
 
     /** The device tree's file name (the download keeps the base name). */
@@ -135,7 +154,7 @@ enum Device {
      * from the nearest to it to the furthest.
      */
     static Device[] listed() {
-        return new Device[] {PHONE, PAD, MAC, WATCH};
+        return new Device[] {PHONE, PHONE15, PAD, MAC, WATCH};
     }
 
     /** Whether this device's firmware is installed (Kernel.hasFirmware, for any device; makes no directory). */

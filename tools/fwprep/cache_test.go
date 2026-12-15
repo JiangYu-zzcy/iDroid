@@ -521,6 +521,7 @@ func TestPhonePatchesAreTheIPhonesAlone(t *testing.T) {
 		want int
 	}{
 		{"iPhone", header(phoneCacheUUID), 2},
+		{"iPhone 15", header(phone15CacheUUID), 2},
 		{"another", header(strings.Repeat("ab", 16)), 1},
 		{"truncated", header(phoneCacheUUID)[:0x60], 1},
 		{"missing", nil, 1},
@@ -616,7 +617,7 @@ func TestPhoneAndPadDisplayPatches(t *testing.T) {
 	defer func() { activePatches = old }()
 	dir := t.TempDir()
 	const unknown = "00000000000000000000000000000000"
-	for _, uuid := range []string{phoneCacheUUID, padCacheUUID, unknown} {
+	for _, uuid := range []string{phoneCacheUUID, phone15CacheUUID, padCacheUUID, unknown} {
 		header := make([]byte, 0x68)
 		id, err := hex.DecodeString(uuid)
 		if err != nil {
@@ -632,7 +633,7 @@ func TestPhoneAndPadDisplayPatches(t *testing.T) {
 		}
 		for _, addr := range []uint64{0x18BFF7CAC, 0x18C07A738, 0x227045778, 0x2270457B8} {
 			found := slices.ContainsFunc(activePatches, func(p codePatch) bool { return p.addr == addr })
-			if found != (uuid == phoneCacheUUID) {
+			if found != isPhoneCacheUUID(uuid) {
 				t.Errorf("cache %s selected patch %#x: %t", uuid, addr, found)
 			}
 		}

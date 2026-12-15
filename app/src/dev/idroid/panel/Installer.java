@@ -396,7 +396,7 @@ final class Installer {
     }
 
     static boolean quickAction(Context c, byte command) {
-        return signal(new File(Device.PHONE.home(c), "quick-actions.fifo"), command);
+        return signal(new File(Kernel.home(c), "quick-actions.fifo"), command);
     }
 
     static boolean checkNetwork(Context c, Device device) {

@@ -268,14 +268,14 @@ public final class MainActivity extends Activity {
         overlayParams.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
         root.addView(performance, overlayParams);
         setContentView(root);
-        if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
+        if (device.phone() && hasPip(this)) panel.onLayout(this::updatePip);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
         if (!watch) Installer.recover(this);
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
-        if (device == Device.PHONE) {
+        if (device.phone()) {
             quickActions = new GuestQuickActions(this, panel);
             bootHelp = new BootHelp(this);
         }
@@ -486,7 +486,7 @@ public final class MainActivity extends Activity {
      * reveal Android's bar instead (three-button navigation, or gestures on some devices).
      */
     private boolean keepsNavigationBar() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return Build.VERSION.SDK_INT >= 30 && Device.current(this).phone()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(NAV_BAR, false);
     }
 
@@ -584,7 +584,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean wantsPip() {
-        return Device.current(this) == Device.PHONE && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
+        return Device.current(this).phone() && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
     }
 
     // Use the displayed panel, excluding any letterboxing. The guest keeps its boot geometry.
@@ -857,7 +857,7 @@ public final class MainActivity extends Activity {
         if (host != null) host.start();
         if (modes != null) modes.start();
         if (macExternal != null) macExternal.start();
-        if (Device.current(this) == Device.PHONE) motionLink = MotionLink.start(this);
+        if (Device.current(this).phone()) motionLink = MotionLink.start(this);
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
         // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
         if (Device.current(this).ios()) SendToAndroid.start(this);

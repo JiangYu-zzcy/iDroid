@@ -58,6 +58,31 @@ func profileLensName(unique string) string {
 	return ""
 }
 
+// cameraProfileFor is the root's capture profile: the board-specific one named by the
+// root's identity (an iPad's J310, an iPhone 15's D37), or the iPhone 14's D27.
+func cameraProfileFor(root string) string {
+	target := ""
+	if b, err := os.ReadFile(filepath.Join(root, registryDir, identityFile)); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(line, "target_type="); ok {
+				target = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	if target != "" {
+		p := filepath.Join(root, "System/Library/PrivateFrameworks/CMCapture.framework", target, "AVCaptureSession.plist")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	p := filepath.Join(root, padCameraProfile)
+	if _, err := os.Stat(p); os.IsNotExist(err) {
+		return filepath.Join(root, cameraProfile)
+	}
+	return p
+}
+
 func cameraCmd(args []string) error {
 	if len(args) != 3 {
 		return fmt.Errorf("camera needs ROOT PROVIDER CAPABILITIES.json")
@@ -77,11 +102,9 @@ func cameraCmd(args []string) error {
 		}
 	}
 	root := args[0]
-	// An iPad root has its own board's profile (and, after this, our D27 copy of it).
-	path := filepath.Join(root, padCameraProfile)
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		path = filepath.Join(root, cameraProfile)
-	}
+	// A board-specific profile (an iPad's J310, an iPhone 15's D37) is configured where
+	// CMCapture reads it, and copied to the D27 path the guest provider reads.
+	path := cameraProfileFor(root)
 	original := path + ".idroid-original"
 	source, err := os.ReadFile(original)
 	if os.IsNotExist(err) {

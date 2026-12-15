@@ -40,7 +40,7 @@ final class GuestClipboard {
                 a.getString(R.string.share_install)};
         Dialogs.builder(a).setTitle(R.string.clip_title)
                 .setItems(items, (dialog, i) -> {
-                    if (i == 2) Installer.manageHelper(a, Device.PHONE);
+                    if (i == 2) Installer.manageHelper(a, Device.current(a));
                     else copy(a, i == 0);
                 }).show();
     }
@@ -123,7 +123,7 @@ final class GuestClipboard {
 
     private static int launch(Activity a, String text, byte[] reply) throws IOException, ErrnoException {
         if (text.getBytes(StandardCharsets.UTF_8).length > LIMIT - HEADER) return -1;
-        File home = Device.PHONE.home(a);
+        File home = Kernel.home(a);
         File inbox = new InstallJobs(home).inbox;
         File selected = new File(inbox, ".clipboard-client");
         java.nio.file.Files.deleteIfExists(selected.toPath());

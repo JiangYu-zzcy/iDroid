@@ -689,7 +689,7 @@ func selectCodePatches(dir string) {
 		return
 	}
 	id := fmt.Sprintf("%x", uuid)
-	if id == phoneCacheUUID {
+	if isPhoneCacheUUID(id) {
 		activePatches = codePatches
 	} else if id == padCacheUUID {
 		for _, p := range codePatches {
@@ -826,8 +826,17 @@ func saveRestoreFiles(dir string) error {
 // verified targets on the pad. The overlays modify private mappings only:
 // snapshots depend on the window server, app rendering on whether the process
 // itself has Metal. Those can differ on the same boot.
+// The iPhone 15 (24B156) has the same cache code and patch addresses as the
+// iPhone 14; only its main cache header's UUID differs.
 const phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c"
+const phone15CacheUUID = "eda7c861c7973bcbbc518bb236e65de5"
 const padCacheUUID = "a9b5c49dec3a39079f126fb734da05a1"
+
+// Whether id is a phone's main shared cache (iPhone 14, or iPhone 15).
+func isPhoneCacheUUID(id string) bool {
+	return id == phoneCacheUUID || id == phone15CacheUUID
+}
+
 const cpuFile = "idroid-cpu"
 const cpuAppsFile = "idroid-cpu-apps"
 
@@ -846,10 +855,10 @@ func saveCPUOverlay(dir string) error {
 	_, err = f.ReadAt(uuid[:], 0x58)
 	f.Close()
 	id := hex.EncodeToString(uuid[:])
-	if err != nil || (id != phoneCacheUUID && id != padCacheUUID) {
+	if err != nil || (!isPhoneCacheUUID(id) && id != padCacheUUID) {
 		return nil
 	}
-	if id == phoneCacheUUID {
+	if isPhoneCacheUUID(id) {
 		return errors.Join(saveCPUFile(main, dir, id, cpuFile), saveCPUFile(main, dir, id, cpuAppsFile))
 	}
 	return saveCPUFile(main, dir, id, cpuFile)

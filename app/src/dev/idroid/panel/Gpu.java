@@ -174,10 +174,10 @@ final class Gpu {
                 if (listens(p, log, from, SOCKET)) {
                     Log.i(TAG, "the GPU's host is up (" + a.name() + ", " + a.probe + ")");
                     remember(c, home, a.driver);
-                    if (device == Device.PHONE || device == Device.PAD) {
+                    if (device.phone() || device == Device.PAD) {
                         try {
                             File root = new File(home, "root");
-                            if (device == Device.PHONE && (a.probe == Probe.SERVICES || a.probe == Probe.APPS))
+                            if (device.phone() && (a.probe == Probe.SERVICES || a.probe == Probe.APPS))
                                 PosterCache.refresh(root);
                             else PosterCache.refreshEmpty(root);
                         } catch (IOException e) {
@@ -185,7 +185,7 @@ final class Gpu {
                         }
                     }
                     if (a.probe == Probe.SERVICES)
-                        return serviceOptions(home, true, device == Device.PHONE && enableCamera);
+                        return serviceOptions(home, true, device.phone() && enableCamera);
                     List<String> o = options(c, home, a.small, enableCamera);
                     if (a.probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
@@ -310,17 +310,17 @@ final class Gpu {
         }
         // Try the system driver with the adapter before settling for a services-only
         // phone boot. The small floor cannot promise the iOS compositor's blends.
-        if (shim && device == Device.PHONE)
+        if (shim && device.phone())
             order.add(new Attempt(Driver.SYSTEM, true, true, Probe.APPS));
         for (Driver driver : drivers) {
             if (device == Device.WATCH)
                 order.add(new Attempt(driver, true, false, Probe.APPS));
             else if (driver == Driver.PANVK)
                 order.add(new Attempt(driver, true, false, appsOnly ? Probe.APPS : Probe.EXPERIMENTAL));
-            else if (device == Device.PHONE)
+            else if (device.phone())
                 order.add(new Attempt(driver, true, false, Probe.SERVICES));
         }
-        if (shim && device != Device.PHONE)
+        if (shim && !device.phone())
             order.add(new Attempt(Driver.SYSTEM, true, true, device == Device.MAC ? Probe.YES : Probe.APPS));
         // Keep the iPad's app-capable attempts first. Without Metal the default
         // Mercury wallpaper stays black even when the CPU draws the Home Screen.

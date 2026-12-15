@@ -26,6 +26,8 @@ var panels = map[string][3]int{
 	"MacBookAir10,1": {2560, 1600, 227}, // MacBook Air 13" M1
 	// iPad mini (6th generation)
 	"iPad14,1": {1488, 2266, 326}, "iPad14,2": {1488, 2266, 326},
+	// iPhone 15
+	"iPhone15,4": {1179, 2556, 460},
 }
 
 // writeIdentity writes or removes the identity beside the registry in dir, which is

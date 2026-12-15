@@ -116,7 +116,7 @@ public final class SettingsActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (resumedOnce && page == Page.MAIN && Device.current(this) == Device.PHONE
+        if (resumedOnce && page == Page.MAIN && Device.current(this).phone()
                 && micEnabled != MicLink.enabled(this)) render();
         if (resumedOnce && Device.current(this) == Device.MAC) {
             if (page == Page.MAIN) {
@@ -293,7 +293,7 @@ public final class SettingsActivity extends Activity {
             LinearLayout desktop = group(null);
             desktopDetail = row(desktop, getString(R.string.mac_desktop_title), desktopSummary(), v -> go(Page.MAC_DESKTOP));
         }
-        if (current == Device.PHONE && current.installed(this))
+        if (current.phone() && current.installed(this))
             row(g, getString(R.string.safe_start), getString(R.string.safe_detail), v -> safeStart());
         boolean installed = false;
         for (Device d : Device.listed()) installed |= d.installed(this);
@@ -317,7 +317,7 @@ public final class SettingsActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 37) {
             lanDetail = row(g, getString(R.string.net_lan), getString(lanSummary()), v -> manageLan());
         }
-        if (current == Device.PHONE && MainActivity.hasPip(this)) {
+        if (current.phone() && MainActivity.hasPip(this)) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             boolean on = prefs.getBoolean(MainActivity.PIP, false);
             ui.switchRow(g, getString(R.string.settings_pip),
@@ -327,7 +327,7 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);  // (not inside the switch's own callback)
                     });
         }
-        if (current == Device.PHONE && android.os.Build.VERSION.SDK_INT >= 30) {
+        if (current.phone() && android.os.Build.VERSION.SDK_INT >= 30) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             boolean on = prefs.getBoolean(MainActivity.NAV_BAR, false);
             ui.switchRow(g, getString(R.string.settings_nav_bar),
@@ -352,7 +352,7 @@ public final class SettingsActivity extends Activity {
                 ? customSerial
                 : getString(R.string.settings_serial_default, Kernel.defaultSerial(this));
         row(g, getString(R.string.settings_serial), serialDetail, v -> editSerial());
-        if (Device.current(this) == Device.PHONE) {
+        if (Device.current(this).phone()) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
             PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390),
                     prefs.getInt(PhoneDisplay.SCALE, 3));
@@ -389,7 +389,7 @@ public final class SettingsActivity extends Activity {
         bar.leftMargin = bar.rightMargin = dp(16);
         bar.bottomMargin = dp(12);
         g.addView(brightness, bar);
-        if (current == Device.PHONE) {
+        if (current.phone()) {
             boolean canWrite = Settings.System.canWrite(this);
             row(g, getString(R.string.panel_brightness_system),
                     getString(canWrite ? R.string.panel_brightness_system_on : R.string.panel_brightness_system_off),
@@ -437,7 +437,7 @@ public final class SettingsActivity extends Activity {
                     R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
-        if (Device.current(this) == Device.PHONE) {
+        if (Device.current(this).phone()) {
             // The features of the running iOS, apart from how it is shown.
             LinearLayout guest = group(null);
             row(guest, getString(R.string.nav_title), getString(R.string.nav_detail), v -> {

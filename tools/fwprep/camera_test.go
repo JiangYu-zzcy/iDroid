@@ -207,6 +207,55 @@ func TestCameraUltraWideWithoutPresets(t *testing.T) {
 	}
 }
 
+// An iPhone 15 root has its D37 profile, configured where CMCapture reads it and copied
+// to the D27 path the guest provider reads.
+func TestCameraBoardProfile(t *testing.T) {
+	root := t.TempDir()
+	boardPath := filepath.Join(root, "System/Library/PrivateFrameworks/CMCapture.framework/D37/AVCaptureSession.plist")
+	if err := os.MkdirAll(filepath.Dir(boardPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var devices []any
+	for _, name := range []string{"Back Camera", "Front Camera"} {
+		devices = append(devices, map[string]any{"uniqueName": name, "MultiStream": map[string]any{"AVCaptureSessionPresets": map[string]any{"Common": map[string]any{}, "Photo": map[string]any{}}}})
+	}
+	if err := writePlist(boardPath, map[string]any{"AVCaptureDevices": devices}); err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(t.TempDir(), "DeviceTree")
+	if err := os.WriteFile(tree, tinyTree(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installRegistry(root, tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, registryDir, identityFile), []byte("machine=iPhone15,4\ntarget_type=D37\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	module := filepath.Join(t.TempDir(), "provider")
+	caps := filepath.Join(t.TempDir(), "caps.json")
+	if err := os.WriteFile(module, []byte("provider"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caps, []byte(`{"Back Camera":{"width":4096,"height":3072},"Front Camera":{"width":3840,"height":2160}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cameraCmd([]string{root, module, caps}); err != nil {
+		t.Fatal(err)
+	}
+	configured, err := os.ReadFile(boardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallback, err := os.ReadFile(filepath.Join(root, cameraProfile))
+	if err != nil || !bytes.Equal(fallback, configured) {
+		t.Fatalf("provider's D27 copy differs from D37's profile (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, padCameraProfile)); !os.IsNotExist(err) {
+		t.Fatal("iPhone 15 root got an iPad profile")
+	}
+}
+
 // An iPad's firmware: its profile is J310's, its front camera the ultra wide one, and the
 // provider still reads the D27 path.
 func TestCameraPadProfile(t *testing.T) {

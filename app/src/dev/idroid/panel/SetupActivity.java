@@ -377,7 +377,7 @@ public final class SetupActivity extends Activity {
     /** Whether memory is at what the guide recommends: 8 GB (6 GB is supported on the iPhone). */
     private boolean memoryOk() {
         int sold = soldMemory();
-        return sold >= 8 || (sold == 6 && Device.current(this) == Device.PHONE);
+        return sold >= 8 || (sold == 6 && Device.current(this).phone());
     }
 
     /** Below the 8 GB the guide recommends. 6 GB is supported on the iPhone: the notice's reason, not the step's. */
@@ -389,7 +389,7 @@ public final class SetupActivity extends Activity {
     private String memoryText() {
         int sold = soldMemory();
         String size = sold + " GB";
-        boolean phone = Device.current(this) == Device.PHONE;
+        boolean phone = Device.current(this).phone();
         if (sold >= 8) return size;
         if (phone && sold == 6) return getString(R.string.device_memory_supported, size);
         return getString(phone && sold == 4 ? R.string.device_memory_experimental : R.string.device_memory_low, size);
@@ -453,7 +453,7 @@ public final class SetupActivity extends Activity {
         text(body, getString(R.string.gpu_body), 16, WHITE);
         if (!Gpu.supportsHost()) {
             item(R.string.gpu_title, getString(R.string.gpu_old_android), AMBER);
-            if (Device.current(this) == Device.PHONE) text(body, getString(R.string.gpu_camera_unavailable), 14, GREY);
+            if (Device.current(this).phone()) text(body, getString(R.string.gpu_camera_unavailable), 14, GREY);
             return;
         }
         askGpu();
@@ -476,7 +476,7 @@ public final class SetupActivity extends Activity {
                 : gpu == Gpu.Probe.EXPERIMENTAL ? BLUE : AMBER;
         item(R.string.gpu_title, getString(what), color);
         if (gpu == Gpu.Probe.NO_HOST || gpu == Gpu.Probe.REFUSED) {
-            if (Device.current(this) == Device.PHONE) text(body, getString(R.string.gpu_camera_unavailable), 14, GREY);
+            if (Device.current(this).phone()) text(body, getString(R.string.gpu_camera_unavailable), 14, GREY);
             String detail = Gpu.probeDetail(this, gpu);
             text(body, detail, 14, GREY);
             Button copy = button(body, getString(R.string.gpu_copy), null);
@@ -626,7 +626,7 @@ public final class SetupActivity extends Activity {
                 pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivityForResult(pick, 42);
             });
-            text(body, getString(R.string.local_hint), 14, GREY);
+            text(body, words(getText(R.string.local_hint)), 14, GREY);
         }
         if (DownloadService.installing() || FirmwareDownload.downloaded(this)) {
             // Downloaded: made into the root on this device (FirmwareInstall), which takes minutes.
