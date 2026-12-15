@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Personal fork helper: build the Android GPU host library and host executable on Linux,
+# without waiting for the macOS job that builds the iOS-only parts of the APK.
+name: GPU stage
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/gpu-lib.yml'
+      - 'gpu/**'
+      - 'scripts/build-gpu.sh'
+      - 'scripts/gpu-sources.sh'
+
+permissions:
+  contents: read
+
+env:
+  RVG_COMMITTED_METALLIBS: 1
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Toolchains
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ -d "$NDK" ] || yes | "$SDKMANAGER" "ndk;$NDK_VERSION" >/dev/null
+          test -d "$NDK"
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+          JAR="$ANDROID_HOME/platforms/android-37.0/android.jar"
+          [ -f "$JAR" ] || yes | "$SDKMANAGER" "platforms;android-37.0" >/dev/null
+          test -f "$JAR"
+          command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
+
+      - uses: actions/cache/restore@v6
+        id: gpu-dist
+        with:
+          path: build/gpu/dist
+          key: gpu-dist-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
+          restore-keys: gpu-dist-
+
+      - uses: actions/cache/restore@v6
+        id: gpu
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            work/src/reims-vgpu
+            work/src/metal2vulkan
+          key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
+          restore-keys: gpu-linux-
+
+      - name: GPU sources
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        run: |
+          IDX=work/src/reims-vgpu/.git/index
+          WAS=$(git -C work/src/reims-vgpu rev-parse -q --verify HEAD 2>/dev/null || true)
+          if [ -f $IDX ]; then touch -r $IDX "$RUNNER_TEMP/index-time"; fi
+          if scripts/gpu-sources.sh reims-vgpu metal2vulkan; then
+            if [ -f "$RUNNER_TEMP/index-time" ] && [ "$(git -C work/src/reims-vgpu rev-parse HEAD)" = "$WAS" ]; then
+              touch -r "$RUNNER_TEMP/index-time" $IDX
+            fi
+          else
+            for d in work/src/reims-vgpu work/src/metal2vulkan; do
+              git -C $d status --short | head -20
+              git -C $d log --oneline -30 | cat || true
+            done
+            find work/src/reims-vgpu work/src/metal2vulkan -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+            scripts/gpu-sources.sh reims-vgpu metal2vulkan
+          fi
+          cd work/src/reims-vgpu
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+
+      - name: GPU library
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        run: |
+          scripts/build-gpu.sh lib
+          STRIP=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
+          "$STRIP" --strip-debug build/gpu/dist/lib/libreims_vgpu.so build/gpu/dist/bin/reims-vgpu-compile
+
+      - name: GPU host
+        run: scripts/build-gpu.sh host
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gpu-stage
+          path: |
+            build/gpu/dist
+            build/gpu/host
+          if-no-files-found: error
