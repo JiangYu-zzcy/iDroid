@@ -5,10 +5,15 @@ package dev.idroid.panel;
 final class PhoneDisplay {
     static final String PREFS = "phone-display", WIDTH = "points", SCALE = "scale";
     static final String PIXEL_PERFECT = "pixel-perfect";
+    /** Settings' Dynamic Island (experimental): the panel is an iPhone 14 Pro's, and fwprep island. */
+    static final String ISLAND = "island";
     static final int AUTO = -1;
     static final int[] WIDTHS = {320, 346, 390, 406, 460, 520};
+    /** An iPhone 14 Pro's panel: 393 x 852 points at 3x, 460 ppi, the island's artwork (2556). */
+    static final String ISLAND_PANEL = "1179x2556@460";
     private final int shortSide, longSide;
     final int points, quality, scale, width, height;
+    final boolean island;
 
     PhoneDisplay(int requested, int quality) {
         this(requested, quality, false);
@@ -33,7 +38,21 @@ final class PhoneDisplay {
         float ratio = shortSide > 0 ? (float) longSide / shortSide : 0;
         if (ratio < 844f / 390 || ratio > 21f / 9) ratio = 844f / 390;
         height = 2 * Math.round(points * ratio / 2) * scale;
+        island = false;
     }
+
+    private PhoneDisplay() {
+        shortSide = 0;
+        longSide = 0;
+        points = 393;
+        quality = scale = 3;
+        width = 1179;
+        height = 2556;
+        island = true;
+    }
+
+    /** The Dynamic Island's display: an iPhone 14 Pro's, whatever the interface size chosen. */
+    static PhoneDisplay island() { return new PhoneDisplay(); }
 
     String spec() { return mode() + "@" + scale; }
 
@@ -44,8 +63,18 @@ final class PhoneDisplay {
         return y;
     }
 
+    /**
+     * ikernel's options for this display: the island's panel is not one of --phone-display's
+     * sizes (the iPhone 14's shape), so it is the panel itself.
+     */
+    String[] kernelArgs() {
+        return island ? new String[]{"--panel", ISLAND_PANEL} : new String[]{"--phone-display", spec()};
+    }
+
     PhoneDisplay effective(java.util.List<String> args) {
         int i = args.lastIndexOf("--phone-display");
+        // A display ikernel.args names wins over the island's, as over any other choice.
+        if (island) return i < 0 && !args.contains("--panel") ? this : new PhoneDisplay(390, 3).effective(args);
         if (i < 0 && args.contains("--panel")) return null;
         if (i < 0) return standard() ? null : this;
         if (i + 1 < args.size()) {
@@ -68,6 +97,6 @@ final class PhoneDisplay {
         return cache.delete() || !cache.exists();
     }
 
-    boolean standard() { return width == 1170 && height == 2532; }
+    boolean standard() { return !island && width == 1170 && height == 2532; }
     String mode() { return width + "x" + height; }
 }

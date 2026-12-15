@@ -15,6 +15,8 @@
 //	                                                         job cache (launchd.go)
 //	fwprep locale -root DIR [-locale L ...]                  Android's language, region,
 //	                                                         clock format, appearance (locale.go)
+//	fwprep island -root DIR -on yes|no                       the iPhone's Dynamic Island, an
+//	                                                         option of Settings (island.go)
 //	fwprep ls IMAGE.aea [PATH], extract, decrypt              looking into the images
 //
 // Progress goes to stdout, one line at a time, for the app to show:
@@ -56,6 +58,8 @@ func main() {
 		err = localeCmd(os.Args[2:])
 	case "wifi":
 		err = wifiCmd(os.Args[2:])
+	case "island":
+		err = islandCmd(os.Args[2:])
 	default:
 		usage()
 	}
@@ -78,6 +82,7 @@ func usage() {
        fwprep data -root DIR -ikernel PATH [-lockscreen]
        fwprep job -root DIR
        fwprep locale -root DIR [-locale L] [-languages A,B] [-hour24 yes|no] [-dark yes|no]
-       fwprep wifi -root DIR [-remove]`)
+       fwprep wifi -root DIR [-remove]
+       fwprep island -root DIR -on yes|no`)
 	os.Exit(2)
 }

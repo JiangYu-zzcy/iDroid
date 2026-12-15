@@ -87,6 +87,27 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
 `fwprep install` reports each completed step's elapsed time on stderr. These timings appear
 in the CI install log and in the app's `fwprep.log`. Download and first boot are separate.
 
+### The Dynamic Island (experimental)
+
+The iPhone 14's firmware has the Dynamic Island's code and enables it from MobileGestalt's answers.
+Settings › Display › Dynamic Island turns it on for the phone. Before each boot,
+`GuestFiles` runs `fwprep island -root DIR -on yes|no` (`tools/fwprep/island.go`), and
+`Kernel` boots the panel as an iPhone 14 Pro's, `--panel 1179x2556@460` (`PhoneDisplay.island`).
+`fwprep island` does three things:
+
+- **MobileGestalt's cache** (`CacheExtra`): it sets `ArtworkTraits.ArtworkDeviceSubType` to 2556
+  and `DeviceSupportsDynamicIsland` to true.
+- **SpringBoard's defaults**: it sets `SBAlwaysRenderSystemApertureFillOnGPU`. The idle pill is a
+  `CAGainMapLayer`. On the phone's display its black comes from the display's gain map, which
+  the framebuffer ikernel shows does not carry. Without this setting the pill shows only while
+  it animates.
+- **A stamp** (`/var/idroid/island.json`): it records what it changed, so turning the option off
+  restores the iPhone 14's answers.
+
+MobileGestalt writes its cache at a Data volume's first boot, and again after `Kernel` drops the
+cache because the backing scale changed (`PhoneDisplay.refreshScale`, for example from 2× to the
+island's 3×). In either case the island appears from the next boot.
+
 ### A second device: Apple Watch (experimental)
 
 `fwprep install -device Watch7,1` makes a root out of watchOS 27.2 (24S118) for an Apple

@@ -10,4 +10,7 @@
     <string name="phone_points">%1$d pt wide · fewer points enlarge the interface</string>
     <string name="phone_next_boot">Saved. Force stop iDroid in Android app settings and reopen it to apply. Default is 390 pt at 3×.</string>
     <string name="phone_quality_auto">Auto · 2× with Android Battery Saver at boot, otherwise 3×</string>
+    <string name="phone_island">Dynamic Island (experimental)</string>
+    <string name="phone_island_off">Off · the iPhone 14\'s display</string>
+    <string name="phone_island_on">On · the display of an iPhone 14 Pro, 393 pt at 3×. Icons may show as blank for a while after switching, while iOS draws them again</string>
 </resources>

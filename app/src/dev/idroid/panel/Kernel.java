@@ -115,7 +115,9 @@ final class Kernel {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int quality = prefs.getInt(PhoneDisplay.SCALE, 3);
             try {
-                display = Device.phoneDisplay(c, prefs.getInt(PhoneDisplay.WIDTH, 390), quality).effective(extra);
+                PhoneDisplay chosen = prefs.getBoolean(PhoneDisplay.ISLAND, false) ? PhoneDisplay.island()
+                        : Device.phoneDisplay(c, prefs.getInt(PhoneDisplay.WIDTH, 390), quality);
+                display = chosen.effective(extra);
             } catch (IllegalArgumentException e) {
                 return launchFailed(c, boot, "Invalid phone display option", e);
             }
@@ -129,8 +131,7 @@ final class Kernel {
                 else Log.w(TAG, "could not refresh MobileGestalt scale");
             }
             if (display != null && !extra.contains("--phone-display")) {
-                cmd.add("--phone-display");
-                cmd.add(display.spec());
+                java.util.Collections.addAll(cmd, display.kernelArgs());
             }
         } else if (device == Device.MAC) {
             int[] geom = Device.macPanelGeometry(c);
