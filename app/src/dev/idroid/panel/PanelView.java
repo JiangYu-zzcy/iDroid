@@ -22,6 +22,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Choreographer;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -33,6 +34,7 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
@@ -635,6 +637,41 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         syncRotation();
     }
 
+    /**
+     * In full-screen Dynamic Island mode the guest's pill is drawn at iOS's fixed top inset,
+     * while the physical front-camera cutout has this phone's own position and size. Shift the
+     * whole panel up (and grow its bottom to stay full-screen) so the pill sits on the cutout.
+     */
+    private float islandCutoutShift(int viewHeight, boolean rotated) {
+        if (rotated || Build.VERSION.SDK_INT < 30) return 0f;
+        try {
+            WindowInsets insets = getRootWindowInsets();
+            WindowManager wm = (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
+            if ((insets == null || insets.getDisplayCutout() == null) && wm != null) {
+                insets = wm.getMaximumWindowMetrics().getWindowInsets();
+            }
+            if ((insets == null || insets.getDisplayCutout() == null) && wm != null) {
+                insets = wm.getCurrentWindowMetrics().getWindowInsets();
+            }
+            DisplayCutout cutout = insets == null ? null : insets.getDisplayCutout();
+            if (cutout == null) {
+                return 0f;
+            }
+            Rect bounds = null;
+            for (Rect r : cutout.getBoundingRects()) {
+                if (r == null || r.isEmpty()) continue;
+                if (bounds == null) bounds = new Rect(r); else bounds.union(r);
+            }
+            if (bounds == null) return 0f;
+            // The iOS pill's centre in panel points: top 11pt + half of 37pt, panel 2556px tall at 3x.
+            float pillCentre = viewHeight * ((34f + 55.5f) / 2556f);
+            float shift = pillCentre - bounds.exactCenterY();
+            return shift > 0f ? Math.min(shift, viewHeight * 0.06f) : 0f;
+        } catch (Throwable ignored) {
+            return 0f;
+        }
+    }
+
     /** The panel's rectangle, centered in the view. */
     private void layoutScreen(int width, int height) {
         int q = updateQuarterTurns(width, height);
@@ -682,11 +719,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         boolean islandFill = phoneDisplayPrefs != null
                 && phoneDisplayPrefs.getBoolean(PhoneDisplay.ISLAND, false)
                 && !watch && !mac && zoomButton == null;
+        float islandShift = islandFill ? islandCutoutShift(height, rotated) : 0f;
         boolean nativeSize = !islandFill && pixelPerfect && frameWidth > 0 && frameHeight > 0
                 && frameWidth <= width && frameHeight <= height;
         if (islandFill) {
             w = width;
-            h = height;
+            h = height + islandShift;
         } else if (nativeSize) {
             w = frameWidth;
             h = frameHeight;
@@ -697,6 +735,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         laidOutSize = hostSize;  // 0 where the rectangle is not made for the host's pictures
         float left = (width - w) / 2, top = (height - h) / 2;
+        if (islandFill && islandShift > 0f) {
+            left = 0f;
+            top = -islandShift;
+        }
         int l, t, r, b;
         synchronized (lock) {
             if (zoomButton != null && zoom > 1f) {
