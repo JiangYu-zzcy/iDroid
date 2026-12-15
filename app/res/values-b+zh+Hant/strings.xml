@@ -188,6 +188,9 @@
     <string name="settings_nav_bar">安卓導航欄</string>
     <string name="settings_nav_bar_on">始終顯示在螢幕下方，從底部邊緣上滑總是交給 iOS</string>
     <string name="settings_nav_bar_off">隱藏；從底部邊緣滑動可能會讓它重新出現</string>
+    <string name="location_access">Android 定位權限</string>
+    <string name="location_allowed">已允許。仍需在客體系統中為各 App 授權。</string>
+    <string name="location_denied">未允許。如需在地圖中定位，請點一下此處，前往「權限 → 位置」，允許僅在使用 iDroid 時存取。</string>
     <string name="settings_camera">iPhone 相機</string>
     <string name="settings_camera_detail">不使用相機時可關閉此功能，減少記憶體和 GPU 佔用。下次啟動 iOS 時生效。</string>
     <string name="camera_wide">優先使用超廣角</string>

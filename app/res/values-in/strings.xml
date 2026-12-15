@@ -199,6 +199,9 @@
     <string name="settings_nav_bar">Bilah navigasi Android</string>
     <string name="settings_nav_bar_on">Tetap tampil di bawah layar agar gestur geser ke atas dari tepi bawah selalu diteruskan ke iOS</string>
     <string name="settings_nav_bar_off">Disembunyikan; geser dari tepi bawah untuk memunculkannya lagi</string>
+    <string name="location_access">Izin lokasi Android</string>
+    <string name="location_allowed">Diizinkan. Setiap aplikasi di sistem tamu juga memerlukan izin.</string>
+    <string name="location_denied">Nonaktif. Untuk memakai lokasi di Peta, ketuk di sini dan buka Izin → Lokasi, lalu izinkan saat menggunakan iDroid.</string>
     <string name="settings_camera">Kamera iPhone</string>
     <string name="settings_camera_detail">Nonaktifkan untuk mengurangi penggunaan memori dan GPU saat kamera tidak diperlukan. Berlaku saat iOS dimulai berikutnya.</string>
     <string name="camera_wide">Utamakan ultralebar</string>

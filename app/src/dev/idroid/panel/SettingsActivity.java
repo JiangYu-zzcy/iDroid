@@ -67,7 +67,7 @@ public final class SettingsActivity extends Activity {
     private AlertDialog crashes;
     private static final int REQUEST_LAN = 37;
     private static final String LAN = android.Manifest.permission.ACCESS_LOCAL_NETWORK;
-    private TextView lanDetail;
+    private TextView lanDetail, locationDetail;
     private DisplayManager displayManager;
     private android.content.SharedPreferences panelPrefs;
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener panelPrefListener =
@@ -125,6 +125,7 @@ public final class SettingsActivity extends Activity {
             } else if (page == Page.MAC_DESKTOP && !isFinishing() && !isDestroyed()) render();
         }
         if (lanDetail != null) lanDetail.setText(lanSummary());
+        if (locationDetail != null) locationDetail.setText(locationSummary());
         resumedOnce = true;
     }
 
@@ -232,6 +233,7 @@ public final class SettingsActivity extends Activity {
 
     private void render() {
         body.removeAllViews();
+        locationDetail = null;
         updateDetail = logsDetail = desktopDetail = macTouchDetail = null;
         switch (page) {
             case MAIN: main(); break;
@@ -313,6 +315,8 @@ public final class SettingsActivity extends Activity {
                     v -> { Installer.recover(this); InstallHistory.show(this); });
             row(g, getString(R.string.net_check), getString(R.string.net_check_detail),
                     v -> NetworkCheck.show(this, current));
+            locationDetail = row(g, getString(R.string.location_access), getString(locationSummary()),
+                    v -> appPermissions());
         }
         if (Build.VERSION.SDK_INT >= 37) {
             lanDetail = row(g, getString(R.string.net_lan), getString(lanSummary()), v -> manageLan());
@@ -1376,7 +1380,15 @@ public final class SettingsActivity extends Activity {
             requestPermissions(new String[]{LAN}, REQUEST_LAN);
             return;
         }
-        // Users can revoke access here, or enable it after Android stops prompting.
+        appPermissions();
+    }
+
+    private int locationSummary() {
+        return LocationLink.granted(this) ? R.string.location_allowed : R.string.location_denied;
+    }
+
+    // Users can revoke access here, or enable it after Android stops prompting.
+    private void appPermissions() {
         try {
             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     android.net.Uri.fromParts("package", getPackageName(), null)));

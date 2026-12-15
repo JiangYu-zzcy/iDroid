@@ -198,6 +198,9 @@
     <string name="settings_nav_bar">Android ナビゲーションバー</string>
     <string name="settings_nav_bar_on">画面下に常時表示し、画面下端からの上スワイプが常に iOS に届くようにします</string>
     <string name="settings_nav_bar_off">非表示。画面下端からのスワイプで再表示されることがあります</string>
+    <string name="location_access">Android の位置情報の権限</string>
+    <string name="location_allowed">許可済み。ゲスト側でもアプリごとに許可が必要です。</string>
+    <string name="location_denied">未許可。マップで現在地を使うには、ここをタップし「権限 → 位置情報」で iDroid の使用中のみ許可してください。</string>
     <string name="settings_camera">iPhone のカメラ</string>
     <string name="settings_camera_detail">カメラが不要なときはオフにすると、メモリと GPU の使用量を抑えられます。次回の iOS 起動時に反映されます。</string>
     <string name="camera_wide">超広角を優先</string>
