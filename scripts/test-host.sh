@@ -50,6 +50,9 @@ HOST_TESTS="
   codesigntest
   sysctltest
   framehinttest
+  completionservicetest
+  deferredanswerwaittest
+  displayeventportstest
   peerwatchtest
   keventidletest
   vulkanadapttest
@@ -156,6 +159,9 @@ if [ -x "$CXX" ]; then
   link_test codesigntest   tests/host/codesigntest.cpp
   link_test sysctltest     tests/host/sysctltest.cpp
   link_test framehinttest  tests/host/framehinttest.cpp -ldl
+  link_test completionservicetest tests/host/completionservicetest.cpp
+  link_test deferredanswerwaittest tests/host/deferredanswerwaittest.cpp
+  link_test displayeventportstest tests/host/displayeventportstest.cpp
   link_test peerwatchtest  tests/host/peerwatchtest.cpp
   link_test keventidletest tests/host/keventidletest.cpp "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/log.o"
   spawn "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 -static \
@@ -241,6 +247,18 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/framehinttest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/framehinttest.cpp -o build/host/framehinttest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/completionservicetest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/completionservicetest.cpp -o build/host/completionservicetest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/deferredanswerwaittest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/deferredanswerwaittest.cpp -o build/host/deferredanswerwaittest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/displayeventportstest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/displayeventportstest.cpp -o build/host/displayeventportstest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/peerwatchtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
