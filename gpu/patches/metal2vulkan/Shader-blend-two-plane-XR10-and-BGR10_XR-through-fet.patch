@@ -22,7 +22,7 @@ between draws, as any [[color(n)]] read there is
 (PrecisionNote::UnorderedFetchWithinDraw). link::graphics accepts such a
 pipeline when its interface pushes those elements. An arrayed fetch is still
 refused, as is the bare form of a device without the feedback loop.
-SEMANTICS_VERSION 2469 -> 2470.
+SEMANTICS_VERSION 2470 -> 2471.
 Upstream-Status: Pending
 Signed-off-by: Xingjian <xingjian.zhang@qq.com>
 ---
@@ -35,15 +35,15 @@ Signed-off-by: Xingjian <xingjian.zhang@qq.com>
  6 files changed, 229 insertions(+), 31 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 0ae222b522a99749fb37abd945470c7daca1e69e..2be8a45567a5e1412612382b55e3b5dfc2c287e2 100644
+index 2be8a45567a5e1412612382b55e3b5dfc2c287e2..999426336732984e08777c2155c7669f9f70597c 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2469;
-+pub const SEMANTICS_VERSION: u32 = 2470;
+-pub const SEMANTICS_VERSION: u32 = 2470;
++pub const SEMANTICS_VERSION: u32 = 2471;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
