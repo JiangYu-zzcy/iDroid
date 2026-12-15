@@ -1,3 +1,13 @@
+> ### ⚠️ 个人测试分支 / Personal Testing Fork
+>
+> 本仓库是 [JiangYu-zzcy](https://github.com/JiangYu-zzcy) 基于 [tiann/iDroid](https://github.com/tiann/iDroid) 创建的个人测试分支，**仅用于个人学习、测试与开发验证**，不是官方仓库，也不代表上游项目。上游代码、文档与设计归原作者所有，并按原许可证发布。
+>
+> - **真正的开源项目、最新代码以及正式/测试版 APK 请前往：<https://github.com/tiann/iDroid>**（Releases：<https://github.com/tiann/iDroid/releases>，问题反馈：<https://github.com/tiann/iDroid/issues>）。
+> - 本仓库的 CI 产物仅供本机个人测试：未配置 `ANDROID_KEYSTORE` secret 时会使用仓库内公开的测试签名密钥（`.github/test-keystore.b64`，store/key 密码 `android`，alias `debug`）。它**不是**上游官方签名，请勿用于日常使用、公开分发或视为官方版本。
+> - 若你是来使用 iDroid 的，请直接使用上游仓库的官方版本；遇到问题请到上游反馈。本分支不提供支持，也可能随时落后、失效或被删除。
+>
+> **This is an unofficial personal testing fork** of [tiann/iDroid](https://github.com/tiann/iDroid), used only for personal learning, testing and development validation. It is not affiliated with or endorsed by the upstream project. Please use the official project and releases at <https://github.com/tiann/iDroid>. CI artifacts built here use a public test-only signing key and are not for distribution or daily use.
+
 <p align="center">
   <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
 </p>
