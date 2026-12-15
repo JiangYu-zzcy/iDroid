@@ -69,8 +69,9 @@ jobs:
         run: |
           INPUTS=$(git ls-files -s -- guest site/idroid-logo.svg scripts/build-camera.sh \
             scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh \
-            scripts/build-location.sh \
-            scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
+            scripts/build-location.sh scripts/build-hostd.sh \
+            scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle \
+            .github/workflows/apk.yml)
           [ -n "$INPUTS" ]
           echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
@@ -104,13 +105,14 @@ jobs:
             build/gpu/bundle-mac/reims-graphics.bundle
           key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
 
-      - name: Camera provider, speaker driver, IPA installer, DNS bridge and location daemon
+      - name: Camera provider, speaker driver, IPA installer, DNS, location and hostd
         run: |
           scripts/build-camera.sh
           scripts/build-audio.sh
           scripts/build-installer.sh
           scripts/build-dns.sh
           scripts/build-location.sh
+          scripts/build-hostd.sh
       - name: Metal bundles
         if: steps.bundle.outputs.cache-hit != 'true'
         run: |
@@ -122,7 +124,7 @@ jobs:
         run: |
           mkdir -p build/ios
           tar -cf build/ios/ios.tar -C build camera guest-audio guest-audio-mac guest-installer guest-dns \
-            guest-location \
+            guest-location guest-hostd \
             gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
             gpu/bundle-mac/reims-graphics.bundle
           ls -l build/ios

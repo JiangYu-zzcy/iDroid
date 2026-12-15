@@ -2,4 +2,7 @@
 <resources>
     <string name="panel_brightness">iDroid brightness</string>
     <string name="panel_brightness_follow">Follow system brightness</string>
+    <string name="panel_brightness_system">Sync Android system brightness</string>
+    <string name="panel_brightness_system_on">Allowed to modify system settings: iOS brightness also changes Android screen brightness.</string>
+    <string name="panel_brightness_system_off">Not allowed: tap to grant Modify system settings (until then only the iDroid window brightness changes).</string>
 </resources>

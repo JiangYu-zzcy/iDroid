@@ -2,13 +2,15 @@
 package dev.idroid.panel;
 
 import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.SharedPreferences;
+import android.provider.Settings;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.SeekBar;
 import android.widget.Switch;
 
-/** Overrides only the panel's own window. No WRITE_SETTINGS or global changes. */
+/** Follows/decorates the panel window; with Modify system settings also moves Android's brightness. */
 final class WindowBrightness {
     private static final String KEY = "windowBrightness";
 
@@ -25,6 +27,19 @@ final class WindowBrightness {
         if (p.screenBrightness == level) return;
         p.screenBrightness = level;
         w.setAttributes(p);
+        if (value >= 0) {
+            try {
+                if (Settings.System.canWrite(w.getContext())) {
+                    ContentResolver r = w.getContext().getContentResolver();
+                    Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                    Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS,
+                            Math.max(1, Math.min(255, Math.round(value * 255f / 100f))));
+                }
+            } catch (RuntimeException e) {
+                // Brightness still follows on iDroid's own window.
+            }
+        }
     }
 
     private static boolean followsSystem(SharedPreferences prefs) {
@@ -52,12 +67,14 @@ final class WindowBrightness {
         follow.setOnCheckedChangeListener((button, checked) -> {
             if (checked == followsSystem(p)) return; // refresh() restores the saved state
             p.edit().putBoolean(FOLLOW, checked).apply();
+            Brightness.forgetGuest();  // Android prefs own the window again
             refresh(a, overlay, follow, bar);
         });
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar view, int value, boolean user) {
                 if (!user || followsSystem(p)) return;
                 p.edit().putInt(KEY, value).apply();
+                Brightness.forgetGuest();  // Android prefs own the window again
                 set(a.getWindow(), value);
                 if (overlay != null) set(overlay, value);
             }

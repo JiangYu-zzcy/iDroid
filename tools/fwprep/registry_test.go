@@ -299,9 +299,9 @@ func TestMotionServicesAreThePhonesAlone(t *testing.T) {
 	}
 }
 
-// A panel lit from behind has its backlight's driver, with the product's range from the
-// tree; one whose pixels light themselves (the phone's) has none.
-func TestBacklightDriverIsTheLitPanelsAlone(t *testing.T) {
+// A backlight node gets AppleARMBacklight: LCD trees carry product nits; OLED phones still
+// need the driver so CoreBrightness exposes DisplayBrightness for the host brightness bridge.
+func TestBacklightDriverForPhoneAndPad(t *testing.T) {
 	tree := func(model string, lit bool) *dtNode {
 		light := &dtNode{props: []dtProp{{name: "name", value: []byte("backlight\x00")},
 			{name: "LmaxProduct", value: u32(500 << 16)}, {name: "LmidProduct", value: u32(140 << 16)},
@@ -326,16 +326,17 @@ func TestBacklightDriverIsTheLitPanelsAlone(t *testing.T) {
 		}
 		return nil
 	}
-	if d := find(buildRegistry(tree("iPhone14,7", false), false)); d != nil {
-		t.Error("phone: a backlight driver")
+	for _, model := range []string{"iPhone14,7", "iPad14,1"} {
+		lit := model == "iPad14,1"
+		d := find(buildRegistry(tree(model, lit), false))
+		if d == nil {
+			t.Fatalf("%s: no backlight driver", model)
+		}
+		if v, _ := d.props.get("backlight-control"); v != vBool(true) {
+			t.Errorf("%s: backlight-control = %v", model, v)
+		}
 	}
 	d := find(buildRegistry(tree("iPad14,1", true), false))
-	if d == nil {
-		t.Fatal("iPad: no backlight driver")
-	}
-	if v, _ := d.props.get("backlight-control"); v != vBool(true) {
-		t.Errorf("backlight-control = %v", v)
-	}
 	params, _ := d.props.get("IODisplayParameters")
 	nits, _ := params.(vDict).get("BrightnessMilliNits")
 	for k, want := range map[string]uint64{"min": 2000, "max": 500000, "value": 140000} {
@@ -346,6 +347,80 @@ func TestBacklightDriverIsTheLitPanelsAlone(t *testing.T) {
 	cal, _ := d.props.get("backlight-calibration-parameters")
 	if v, _ := cal.(vDict).get("lMaxPanel"); v != vNum(500<<16) {
 		t.Errorf("lMaxPanel = %v, want 500 nits in 16.16", v)
+	}
+}
+
+// A phone registry stamped v7 with no retained DeviceTree still picks up AppleARMBacklight
+// when refreshing to v8 (OLED had the backlight node but no driver before).
+func TestMigrateV7AddsPhoneBacklightDriver(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, registryDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dt := &dtNode{
+		props: []dtProp{{name: "model", value: []byte("iPhone14,7\x00")}},
+		children: []*dtNode{{props: []dtProp{
+			{name: "name", value: []byte("backlight\x00")},
+		}}},
+	}
+	legacy := buildRegistry(dt, false)
+	// Strip the driver so this looks like a pre-v8 phone registry.
+	var strip func(n *regNode)
+	strip = func(n *regNode) {
+		kept := n.children[:0]
+		for _, c := range n.children {
+			if c.class == "AppleARMBacklight" {
+				continue
+			}
+			strip(c)
+			kept = append(kept, c)
+		}
+		n.children = kept
+	}
+	strip(legacy)
+	if err := os.WriteFile(filepath.Join(dir, registryFile), serializeRegistry(nodeValue(legacy)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, registryStamp), []byte("7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if made, err := refreshRegistry(root, ""); err != nil || !made {
+		t.Fatalf("v7 migrate: made %v, err %v", made, err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, registryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := registryReader{data: b[4:]}
+	migrated, err := r.value(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var find func(value) bool
+	find = func(v value) bool {
+		node, children, ok := registryNodes(v)
+		if !ok {
+			return false
+		}
+		if class, _ := node.get("class"); class == vStr("AppleARMBacklight") {
+			return true
+		}
+		for _, c := range children {
+			if find(c) {
+				return true
+			}
+		}
+		return false
+	}
+	if !find(migrated) {
+		t.Fatal("v7 migrate did not add AppleARMBacklight")
+	}
+	if stamp, err := os.ReadFile(filepath.Join(dir, registryStamp)); err != nil || string(stamp) != registryVersion {
+		t.Fatalf("stamp = %q (%v), want %q", stamp, err, registryVersion)
+	}
+	if made, err := refreshRegistry(root, ""); err != nil || made {
+		t.Fatalf("second refresh: made %v, err %v", made, err)
 	}
 }
 

@@ -583,6 +583,21 @@ const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
+const hostdJobKey = "/System/Library/LaunchDaemons/dev.idroid.hostd.plist"
+
+// hostdJob is the host bridges' daemon (guest/hostd): always running, as root. What its
+// modules say goes to hostd.log beside the files they share with the app.
+func hostdJob() map[string]any {
+	return map[string]any{
+		"Label":             "dev.idroid.hostd",
+		"ProgramArguments":  []any{"/usr/libexec/idroid-hostd"},
+		"UserName":          "root",
+		"RunAtLoad":         true,
+		"KeepAlive":         true,
+		"ProcessType":       "Background",
+		"StandardErrorPath": "/private/var/idroid/hostd.log",
+	}
+}
 
 func installerJob() map[string]any {
 	return map[string]any{
@@ -643,8 +658,8 @@ func ensureOwnJobs(root string) error {
 }
 
 // ownJobs puts iDroid's jobs into a cache's LaunchDaemons: the installer always, the DNS
-// stand-in where its binary is (and mDNSResponder then gives up its service). Says whether
-// anything changed.
+// stand-in where its binary is (and mDNSResponder then gives up its service), the host
+// bridges' daemon where its binary is. Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	want := installerJob()
 	changed := !reflect.DeepEqual(lds[installerJobKey], want)
@@ -683,6 +698,14 @@ func ownJobs(root string, lds map[string]any) bool {
 		lds[locationJobKey] = job
 	} else if os.IsNotExist(err) && lds[locationJobKey] != nil {
 		delete(lds, locationJobKey)
+		changed = true
+	}
+	if _, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-hostd")); err == nil {
+		want := hostdJob()
+		changed = changed || !reflect.DeepEqual(lds[hostdJobKey], want)
+		lds[hostdJobKey] = want
+	} else if os.IsNotExist(err) && lds[hostdJobKey] != nil {
+		delete(lds, hostdJobKey)
 		changed = true
 	}
 	return changed

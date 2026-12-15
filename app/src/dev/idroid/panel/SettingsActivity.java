@@ -384,6 +384,17 @@ public final class SettingsActivity extends Activity {
         bar.leftMargin = bar.rightMargin = dp(16);
         bar.bottomMargin = dp(12);
         g.addView(brightness, bar);
+        if (current == Device.PHONE) {
+            boolean canWrite = Settings.System.canWrite(this);
+            row(g, getString(R.string.panel_brightness_system),
+                    getString(canWrite ? R.string.panel_brightness_system_on : R.string.panel_brightness_system_off),
+                    v -> {
+                        if (!Settings.System.canWrite(this))
+                            startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                    android.net.Uri.parse("package:" + getPackageName())));
+                        else render();
+                    });
+        }
         if (current == Device.MAC) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             String label = getString(R.string.settings_mac_touch);

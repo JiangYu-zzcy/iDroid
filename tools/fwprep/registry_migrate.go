@@ -159,9 +159,40 @@ func migrateRegistry(dir string) error {
 		// The children key already exists on the parsed node.
 		platform.set("children", services)
 		singleFramebufferLayer(v)
+		// Phone OLED registries from before v8 have a backlight node with no driver;
+		// without AppleARMBacklight, CoreBrightness has no DisplayBrightness.
+		ensureBacklightDriver(v, next)
 		return writeRegistryAndStamp(dir, v, registryVersion)
 	}
 	return fmt.Errorf("registry has no AppleARMPE node")
+}
+
+// ensureBacklightDriver puts AppleARMBacklight under every backlight node that lacks it,
+// so a legacy phone registry (no retained DeviceTree) still gets DisplayBrightness.
+func ensureBacklightDriver(v value, next *ids) {
+	node, children, ok := registryNodes(v)
+	if !ok {
+		return
+	}
+	if name, _ := node.get("name"); name == vStr("backlight") {
+		for _, c := range children {
+			n, _, _ := registryNodes(c)
+			if class, _ := n.get("class"); class == vStr("AppleARMBacklight") {
+				return
+			}
+		}
+		props, _ := node.get("props")
+		light := &regNode{name: "backlight"}
+		if d, ok := props.(vDict); ok {
+			light.props = d
+		}
+		children = append(children, nodeValue(backlightService(light, next)))
+		node.set("children", children)
+		return
+	}
+	for _, child := range children {
+		ensureBacklightDriver(child, next)
+	}
 }
 
 // singleFramebufferLayer gives every framebuffer service in the registry the one full-frame

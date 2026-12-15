@@ -59,6 +59,9 @@ public final class MainActivity extends Activity {
             panel.syncRotation();
         }
     };
+    private Brightness brightness;
+    /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
+    private HostBridge host;
     private Kernel.EndListener end;  // Kernel.onEnd while this activity is the one
     private BootHelp bootHelp;
     private boolean watch;
@@ -218,6 +221,10 @@ public final class MainActivity extends Activity {
             homeReady = new HomeReady(this, panel, new GuestShare(this, device.home(this)), () -> {
                 if (orientationLock != null) orientationLock.onHomeReady();
             });
+            // idroid-hostd is built for iOS (GuestFiles)
+            host = new HostBridge(this);
+            brightness = new Brightness(this);
+            host.on(Brightness.FILE, brightness);  // iOS's brightness slider is this screen's
         }
         if (watch) setContentView(withWatchCase(panel));
         else if (mac) {
@@ -665,6 +672,7 @@ public final class MainActivity extends Activity {
         if (panel != null && !isInPictureInPictureMode()) openCameraLink();
         updatePip();
         WindowBrightness.apply(this);
+        if (brightness != null) brightness.reapply();  // guest slider wins over WindowBrightness
         applyImmersiveMode();
     }
 
@@ -721,6 +729,7 @@ public final class MainActivity extends Activity {
         if (hasFocus) {
             if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);
             WindowBrightness.apply(this);
+            if (brightness != null) brightness.reapply();  // guest slider wins over WindowBrightness
             if (pendingQuickActions) {
                 pendingQuickActions = false;
                 quickActions.show();
@@ -800,6 +809,7 @@ public final class MainActivity extends Activity {
         android.content.IntentFilter ringer = new android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(ringerMode, ringer);
+        if (host != null) host.start();
         if (macExternal != null) macExternal.start();
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
     }
@@ -972,6 +982,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         if (mic != null) { mic.focus(false); mic = null; }
+        if (host != null) host.stop();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);
         if (macControls != null) macControls.releaseAllKeys();
@@ -998,7 +1009,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (visible != null && visible.get() == this) visible = null;
+        if (brightness != null) brightness.release();
         if (Kernel.onEnd == end) Kernel.onEnd = null;
         if (camera != null) { camera.close(); camera = null; }
         if (mac && isFinishing()) MacExternalDisplay.setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY);

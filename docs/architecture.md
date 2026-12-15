@@ -152,14 +152,16 @@ and the phone's code patches (chosen by the cache's UUID; the functions are the 
 
 - **Identity and registry.** The identity file names the iPad and its 1488×2266 panel at
   326 ppi; `chosen` has the phone's fuse state and `display-scale` 2.
-- **A backlight driver.** The iPad's panel is an LCD. BrightnessControl and CoreBrightness
-  (in `backboardd`) build the display's brightness modules, and with them libEDR's server,
-  only for a service matching `backlight-control`; without it Core Animation waits on that
-  server at every change of the display's state and SpringBoard's backlight watchdog ends
-  SpringBoard every 100 seconds. `fwprep registry` adds an `AppleARMBacklight` under the
-  tree's `backlight` node where the node has an LCD's current table, with the brightness
-  range and calibration from the tree's own product values. The brightness the guest sets
-  goes nowhere: the host's screen has its own.
+- **A backlight driver.** BrightnessControl and CoreBrightness (in `backboardd`) build the
+  display's brightness modules, and with them libEDR's server, only for a service matching
+  `backlight-control`; without it Core Animation waits on that server at every change of the
+  display's state and SpringBoard's backlight watchdog ends SpringBoard every 100 seconds.
+  `fwprep registry` adds an `AppleARMBacklight` under the tree's `backlight` node for both
+  LCD panels (iPad, with the tree's product nits) and OLED phones (which omit the LCD current
+  table; a default nits range is used so `DisplayBrightness` is still published). The
+  brightness the guest sets does not drive a real backlight: `idroid-hostd`'s brightness
+  module reads CoreBrightness and writes `/private/var/idroid/brightness`, and the app's
+  `Brightness` handler applies it as the panel window's `screenBrightness`.
 
 From the shell, boot an iPad's root with `ikernel` itself, as the app does:
 
@@ -377,6 +379,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `tools/` | `panel.py` (panel and audio link client), `display-relay.c`, `gen_logo.py`, `gen_mig_names.py`, `gen_trap_names.py` |
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
+| `guest/hostd/` | host bridges daemon (`idroid-hostd`): one module a feature, talking with the app through files in `/private/var/idroid` (`app/.../HostBridge.java`; `scripts/build-hostd.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
 | `guest/camera/` | Camera2 capture provider for the D27 guest (`scripts/build-camera.sh`) |
 | `guest/clipboard/` | on-demand plain-text clipboard helper between Android and iOS |

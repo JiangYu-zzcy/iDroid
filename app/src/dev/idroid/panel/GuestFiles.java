@@ -21,7 +21,8 @@ import java.util.zip.ZipFile;
  * This project's own files for iOS's side that the package carries as assets and puts into
  * the root at every boot, so that they are always of the package's build: the speaker's
  * driver (guest/audio, scripts/build-audio.sh), which scripts/install-audio.sh puts there
- * from a computer, the installer and DNS daemons, and the optional camera provider.
+ * from a computer, the installer, DNS and host bridges' daemons (guest/hostd), and the
+ * optional camera provider.
  * The app also installs the managed preference for an 8-bit framebuffer, and on the phone
  * Settings' Dynamic Island (fwprep island).
  */

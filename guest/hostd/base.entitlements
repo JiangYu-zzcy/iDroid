@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What every idroid-hostd module has. Each module adds its own in a NAME.entitlements beside
+     it; scripts/build-hostd.sh merges them all into the signature (ikernel reads entitlements
+     from the signature and verifies nothing, so an ad hoc signature carries them). -->
+<plist version="1.0">
+<dict>
+  <key>platform-application</key><true/>
+  <key>com.apple.private.security.no-sandbox</key><true/>
+</dict>
+</plist>

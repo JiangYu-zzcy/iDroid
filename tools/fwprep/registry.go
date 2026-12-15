@@ -522,7 +522,11 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)},
 				{"IOMFBNumLayers", framebufferLayers()}}})
 	}
-	if node := find(tree, "backlight"); node != nil && lcd(dt) {
+	// LCD (iPad) needs AppleARMBacklight so CoreBrightness and SpringBoard's backlight
+	// watchdog live. OLED phones have a backlight node without a current table; without the
+	// same driver, BrightnessSystemClient has no DisplayBrightness and the slider goes
+	// nowhere (hostd's brightness module). Publish the driver for either panel.
+	if node := find(tree, "backlight"); node != nil {
 		node.children = append(node.children, backlightService(node, id))
 	}
 	// The platform expert is named after the board and carries the device tree root's model
@@ -590,6 +594,11 @@ func backlightService(node *regNode, id *ids) *regNode {
 		return 0
 	}
 	most, mid, least := fixed("LmaxProduct"), fixed("LmidProduct"), fixed("LminProduct")
+	// OLED trees omit the LCD current table and often the product nits; CoreBrightness still
+	// needs a non-zero range or DisplayBrightness stays empty.
+	if most == 0 {
+		most, mid, least = 500<<16, 250<<16, 10<<16
+	}
 	level := func(min, max, v uint64) vDict {
 		return vDict{{"min", vNum(min)}, {"max", vNum(max)}, {"value", vNum(v)}}
 	}
@@ -781,7 +790,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "7\n"
+const registryVersion = "8\n" // phone OLED also gets AppleARMBacklight for DisplayBrightness
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
@@ -847,7 +856,8 @@ func refreshRegistry(root, tree string) (bool, error) {
 		return false, fmt.Errorf("registry.bin is missing or invalid (%w) and no device tree is available", regErr)
 	}
 	switch string(stamp) {
-	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n":
+	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n":
+		// 7→8: phone OLED also needs AppleARMBacklight (migrateRegistry adds it).
 		return true, migrateRegistry(dir)
 	default:
 		return false, fmt.Errorf("cannot migrate registry version %q without its device tree", stamp)
