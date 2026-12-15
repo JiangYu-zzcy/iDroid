@@ -1752,7 +1752,7 @@ func TestEnsureMacDNSJob(t *testing.T) {
 				"Label":            "com.apple.mDNSResponder.reloaded",
 				"ProgramArguments": []any{"/usr/sbin/mDNSResponder"},
 				"MachServices": map[string]any{
-					"com.apple.dnssd.service":        true,
+					"com.apple.dnssd.service":         true,
 					"com.apple.mDNSResponder.control": true,
 				},
 			},

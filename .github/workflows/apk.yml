@@ -316,6 +316,9 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             echo "::error::a release needs the project's key (secret ANDROID_KEYSTORE)"; exit 1
+          elif [ -f .github/test-keystore.b64 ]; then
+            echo "::warning::no ANDROID_KEYSTORE secret: using this fork's public test keystore; builds are for personal testing only, not for distribution"
+            base64 --decode .github/test-keystore.b64 > build/debug.keystore
           else
             echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run"
           fi
