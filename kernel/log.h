@@ -16,7 +16,7 @@ enum class Log : uint32_t {
   kPath = 1u << 4,     // guest path resolution
   kEnter = 1u << 5,    // every trap at entry (to see calls that block)
   kCaller = 1u << 6,   // with trap: the guest return address of each call
-  kFrames = 1u << 7,   // the display: swaps a second and how long each waited for its picture;
+  kFrames = 1u << 7,   // the display: swaps a second, picture waits and event-wait RPC timing;
                        // a moving finger's samples a second and how they were spaced
 };
 
