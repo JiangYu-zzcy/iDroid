@@ -47,6 +47,14 @@ bool idhost_read(const char* name, char* buf, size_t size);
 // file already there.
 void idhost_watch(dispatch_queue_t queue, const char* name, double interval, void (^changed)(const char* text));
 
+// Whether `text`, read from kIDHostDir/name, differs from what idhost_applied last recorded
+// for it (kIDHostDir/name.applied, kept across the daemon's runs): a setting the app wrote
+// that was already applied is not applied again after a restart, so what the user chose in
+// iOS since stays.
+bool idhost_is_new(const char* name, const char* text);
+// Records `text` as applied for kIDHostDir/name.
+void idhost_applied(const char* name, const char* text);
+
 // Calls `tick` on `queue` every `interval` seconds, the first time at once.
 void idhost_every(dispatch_queue_t queue, double interval, void (^tick)(void));
 

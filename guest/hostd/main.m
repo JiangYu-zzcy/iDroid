@@ -100,6 +100,18 @@ void idhost_watch(dispatch_queue_t queue, const char* name, double interval, voi
   });
 }
 
+bool idhost_is_new(const char* name, const char* text) {
+  char applied[96], last[1024];
+  snprintf(applied, sizeof applied, "%s.applied", name);
+  return !idhost_read(applied, last, sizeof last) || strcmp(last, text) != 0;
+}
+
+void idhost_applied(const char* name, const char* text) {
+  char applied[96];
+  snprintf(applied, sizeof applied, "%s.applied", name);
+  if (!idhost_write(applied, text)) idhost_log("hostd", "cannot write %s", applied);
+}
+
 void* idhost_framework(const char* module, const char* name) {
   char path[256];
   snprintf(path, sizeof path, "/System/Library/PrivateFrameworks/%s.framework/%s", name, name);

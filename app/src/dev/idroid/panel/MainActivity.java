@@ -62,6 +62,8 @@ public final class MainActivity extends Activity {
     private Brightness brightness;
     /** The host bridges in iOS's userland (guest/hostd); features register their files on it. */
     private HostBridge host;
+    /** iOS's Low Power Mode, DND and appearance follow Android (SystemModes). */
+    private SystemModes modes;
     private Kernel.EndListener end;  // Kernel.onEnd while this activity is the one
     private BootHelp bootHelp;
     private boolean watch;
@@ -225,6 +227,7 @@ public final class MainActivity extends Activity {
             host = new HostBridge(this);
             brightness = new Brightness(this);
             host.on(Brightness.FILE, brightness);  // iOS's brightness slider is this screen's
+            modes = new SystemModes(this, host);
         }
         if (watch) setContentView(withWatchCase(panel));
         else if (mac) {
@@ -645,6 +648,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        if (modes != null) modes.appearance(newConfig);
         if (link != null) link.refreshDisplayRotation();
         syncMacDisplay();
         if (newConfig.densityDpi != lastDensityDpi) {
@@ -810,6 +814,7 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(ringerMode, ringer);
         if (host != null) host.start();
+        if (modes != null) modes.start();
         if (macExternal != null) macExternal.start();
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
     }
@@ -983,6 +988,7 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         if (mic != null) { mic.focus(false); mic = null; }
         if (host != null) host.stop();
+        if (modes != null) modes.stop();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);
         if (macControls != null) macControls.releaseAllKeys();
