@@ -29,6 +29,7 @@
 #include "../../kernel/mig.h"
 #include "../../kernel/path.h"
 #include "../../kernel/proc.h"
+#include "../../kernel/scaler.h"
 #include "../../kernel/shm.h"
 #include "../../kernel/vm.h"
 
@@ -183,10 +184,17 @@ bool hold(uint32_t id, Props* out, void** base) {
 }
 void unhold(uint32_t) {}
 void cpu_reads(uint32_t) {}
+void cpu_writes(uint32_t) {}
 int32_t method(uint32_t, const std::vector<uint64_t>&, const std::string&, const Props*,
                std::vector<uint64_t>&, std::vector<uint8_t>&) { return -1; }
 uint64_t trap(uint32_t, const uint64_t*) { return 0; }
 }  // namespace iosurface
+
+namespace scaler {
+int32_t method(uint32_t, const std::string&) { return 0; }
+bool knows(const iosurface::Props&) { return false; }
+void copy(const iosurface::Props&, const uint8_t*, Rect, const iosurface::Props&, uint8_t*, Box, uint32_t, bool) {}
+}  // namespace scaler
 
 namespace ipc {
 mig::Kobj kobject_of(uint32_t name, uint64_t* data) {
@@ -281,7 +289,8 @@ static void putCStr(std::string& o, const char* x) {
 }
 
 static int32_t ask(uint32_t id, uint32_t kobj_data, const std::string& data, std::string* payload = nullptr,
-                   mig::Kobj kind = mig::Kobj::kIoObject) {
+                   mig::Kobj kind = mig::Kobj::kIoObject, std::vector<uint32_t>* ports = nullptr,
+                   std::string* ool = nullptr) {
   mig::Request rq{};
   rq.id = id;
   rq.kobj_data = kobj_data;
@@ -290,7 +299,32 @@ static int32_t ask(uint32_t id, uint32_t kobj_data, const std::string& data, std
   mig::ReplySpec out;
   if (!iokit::serve(kind, rq, out)) return 0x7fffffff;
   if (payload) payload->assign(out.payload.begin(), out.payload.end());
+  if (ports) *ports = out.ports;
+  if (ool) {
+    if (out.has_ool && out.ool && out.ool_len)
+      ool->assign(reinterpret_cast<const char*>(out.ool), out.ool_len);
+    else
+      ool->clear();
+  }
   return out.ret;
+}
+
+static std::string cstrFrom(const std::string& payload) {
+  if (payload.size() < 8) return {};
+  uint32_t n = 0;
+  memcpy(&n, payload.data() + 4, 4);
+  if (8 + n > payload.size()) return {};
+  std::string s = payload.substr(8, n);
+  while (!s.empty() && s.back() == 0) s.pop_back();
+  return s;
+}
+
+static std::string inbandFrom(const std::string& payload) {
+  if (payload.size() < 4) return {};
+  uint32_t n = 0;
+  memcpy(&n, payload.data(), 4);
+  if (4 + n > payload.size()) return {};
+  return payload.substr(4, n);
 }
 
 static uint32_t u32At(const std::string& s, size_t at) {
@@ -312,6 +346,7 @@ static void expect(const char* what, int32_t got, int32_t want) {
 
 static constexpr int32_t kIOReturnIPCError = static_cast<int32_t>(0xe00002bf);
 static constexpr int32_t kIOReturnNoResources = static_cast<int32_t>(0xe00002be);
+static constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
 
 static Val hid_node(const char* name, int id, int page, int usage) {
   return Val::dictOf({
@@ -469,7 +504,8 @@ int main() {
   }
   snprintf(file, sizeof file, "%s/registry.bin", dir);
 
-  // A property fixture, the two desktop HID services and the Camera2 bridge, in registry iterator order.
+  // A property fixture, desktop HID services, framebuffer, Camera2 bridge, battery,
+  // AppleARMPE, and DeviceTree root, in registry iterator order.
   Val service = Val::dictOf({
       {"name", Val("chosen")},
       {"class", Val("TestService")},
@@ -505,6 +541,32 @@ int main() {
       {"props", Val::dictOf({})},
       {"children", Val::arrOf({})},
   });
+  Val platform = Val::dictOf({
+      {"name", Val("D27AP")},
+      {"class", Val("AppleARMPE")},
+      {"chain", Val::arrOf({Val("AppleARMPE"), Val("IOPlatformExpert"), Val("IOService"),
+                            Val("IORegistryEntry"), Val("OSObject")})},
+      {"id", Val(8)},
+      {"planes", Val(1)},
+      {"props", Val::dictOf({
+          {"IOPlatformSerialNumber", Val("F2LXJ0NN0D27")},
+          {"IOPlatformUUID", Val("6B0E3C9A-1D27-4F2A-9C11-D27A00000001")},
+          {"model", Val::data(std::string("iPhone14,7\0", 11))},
+          {"compatible", Val::data(std::string("D27AP\0iPhone14,7\0AppleARM\0", 26))},
+      })},
+      {"children", Val::arrOf({})},
+  });
+  Val dtRoot = Val::dictOf({
+      {"name", Val("device-tree")},
+      {"class", Val("IOService")},
+      {"chain", Val::arrOf({Val("IOService"), Val("IORegistryEntry"), Val("OSObject")})},
+      {"id", Val(9)},
+      {"planes", Val(2)},
+      {"props", Val::dictOf({
+          {"name", Val::data(std::string("device-tree\0", 12))},
+      })},
+      {"children", Val::arrOf({})},
+  });
   Val rootVal = Val::dictOf({
       {"name", Val("Root")},
       {"class", Val("IORegistryEntry")},
@@ -512,7 +574,7 @@ int main() {
       {"id", Val(1)},
       {"planes", Val(3)},
       {"props", Val::dictOf({})},
-      {"children", Val::arrOf({service, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource})},
+      {"children", Val::arrOf({service, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot})},
   });
   std::string registry = std::string("\xd3\x00\x00\x00", 4);
   encode(rootVal, true, registry);
@@ -705,6 +767,113 @@ int main() {
   expect("cursor hide did not re-present desktop", g_changed_calls, 2);
   expect("cursor hidden", g_cursor_rec.visible ? 1 : 0, 0);
   g_test_mac = false;
+
+  // IOPlatformExpertDevice matching & serial number exposure (libMobileGestalt / AboutSettings).
+  auto checkStr = [&](const char* what, const std::string& got, const std::string& want) {
+    if (got != want) {
+      printf("FAIL %s: got '%s', want '%s'\n", what, got.c_str(), want.c_str());
+      ++failures;
+    } else {
+      printf("ok   %s\n", what);
+    }
+  };
+  auto propBytes = [&](uint32_t node, const char* key) {
+    std::string req, pl;
+    putCStr(req, key);
+    put32(req, 128);
+    if (ask(2812, node, req, &pl) != 0) return std::string();
+    return inbandFrom(pl);
+  };
+  auto propXml = [&](uint32_t node, const char* key) {
+    std::string req, ool;
+    putCStr(req, key);
+    if (ask(2805, node, req, nullptr, mig::Kobj::kIoObject, nullptr, &ool) != 0) return std::string();
+    while (!ool.empty() && ool.back() == 0) ool.pop_back();
+    return ool;
+  };
+
+  std::vector<uint32_t> ports;
+  std::string matchPed;
+  putCStr(matchPed, "<dict><key>IOProviderClass</key><string>IOPlatformExpertDevice</string></dict>");
+  expect("match IOPlatformExpertDevice", ask(2873, 0, matchPed, nullptr, mig::Kobj::kIoMain, &ports), 0);
+  uint32_t pedNode = (!ports.empty() && ports[0] >= 0x4000) ? (ports[0] - 0x4000) : 0;
+  expect("IOPlatformExpertDevice found", pedNode != 0 ? 1 : 0, 1);
+
+  expect("IOPlatformExpertDevice class", ask(2800, pedNode, "", &payload), 0);
+  checkStr("IOPlatformExpertDevice class name", cstrFrom(payload), "IOPlatformExpertDevice");
+  std::string supReq;
+  putCStr(supReq, "IOPlatformExpertDevice");
+  expect("IOPlatformExpertDevice superclass", ask(2860, 0, supReq, &payload, mig::Kobj::kIoMain), 0);
+  checkStr("IOPlatformExpertDevice superclass name", cstrFrom(payload), "IOService");
+
+  // IODeviceTree:/ and IOService:/IOPlatformExpertDevice both resolve to IOPlatformExpertDevice.
+  std::string dtPathReq, svcPedPathReq, svcArmPathReq;
+  putCStr(dtPathReq, "IODeviceTree:/");
+  expect("from_path IODeviceTree:/", ask(2809, 0, dtPathReq, nullptr, mig::Kobj::kIoMain, &ports), 0);
+  expect("IODeviceTree:/ == IOPlatformExpertDevice", (!ports.empty() && ports[0] == 0x4000 + pedNode) ? 1 : 0, 1);
+
+  putCStr(svcPedPathReq, "IOService:/IOPlatformExpertDevice");
+  expect("from_path IOService:/IOPlatformExpertDevice",
+         ask(2809, 0, svcPedPathReq, nullptr, mig::Kobj::kIoMain, &ports), 0);
+  expect("IOService:/IOPlatformExpertDevice == IOPlatformExpertDevice",
+         (!ports.empty() && ports[0] == 0x4000 + pedNode) ? 1 : 0, 1);
+
+  putCStr(svcArmPathReq, "IOService:/D27AP");
+  expect("from_path IOService:/D27AP", ask(2809, 0, svcArmPathReq, nullptr, mig::Kobj::kIoMain, &ports), 0);
+  uint32_t armNode = (!ports.empty() && ports[0] >= 0x4000) ? (ports[0] - 0x4000) : 0;
+  expect("IOService:/D27AP found", armNode != 0 ? 1 : 0, 1);
+
+  checkStr("default IOPlatformSerialNumber XML", propXml(pedNode, "IOPlatformSerialNumber"),
+           "<string>F2LXJ0NN0D27</string>");
+  checkStr("default serial-number bytes", propBytes(pedNode, "serial-number"),
+           std::string("F2LXJ0NN0D27\0", 13));
+  checkStr("IOPlatformUUID copied to IOPlatformExpertDevice", propXml(pedNode, "IOPlatformUUID"),
+           "<string>6B0E3C9A-1D27-4F2A-9C11-D27A00000001</string>");
+
+  // Recursive downward property search from Root (kIORegistryIterateRecursively = 1).
+  auto askRec = [&](uint32_t node, const char* plane, const char* key, std::string* ool) {
+    std::string req;
+    putCStr(req, plane);
+    putCStr(req, key);
+    put32(req, 1);
+    int32_t ret = ask(2855, node, req, nullptr, mig::Kobj::kIoObject, nullptr, ool);
+    if (ool)
+      while (!ool->empty() && ool->back() == 0) ool->pop_back();
+    return ret;
+  };
+  std::string recOol;
+  expect("recursive downward IOPlatformSerialNumber",
+         askRec(0, "IOService", "IOPlatformSerialNumber", &recOol), 0);
+  checkStr("recursive IOPlatformSerialNumber value", recOol, "<string>F2LXJ0NN0D27</string>");
+  expect("recursive downward IODeviceTree serial-number",
+         askRec(0, "IODeviceTree", "serial-number", &recOol), 0);
+  expect("recursive downward IODeviceTree skips IOService-only child",
+         askRec(0, "IODeviceTree", "Text", &recOol), kIOReturnNotFound);
+  // Empty or unknown planes must not descend into children, while still checking the start entry.
+  expect("recursive empty plane does not descend",
+         askRec(0, "", "IOPlatformSerialNumber", &recOol), kIOReturnNotFound);
+  expect("recursive unknown plane does not descend",
+         askRec(0, "UnknownPlane", "IOPlatformSerialNumber", &recOol), kIOReturnNotFound);
+  expect("recursive empty plane still checks start entry",
+         askRec(pedNode, "", "IOPlatformSerialNumber", &recOol), 0);
+  checkStr("recursive empty plane start entry value", recOol, "<string>F2LXJ0NN0D27</string>");
+  expect("recursive unknown plane still checks start entry",
+         askRec(pedNode, "UnknownPlane", "IOPlatformSerialNumber", &recOol), 0);
+  checkStr("recursive unknown plane start entry value", recOol, "<string>F2LXJ0NN0D27</string>");
+
+  // Custom serial override (--serial) updates both IOPlatformExpertDevice and AppleARMPE.
+  iokit::set_serial("C02CUSTOM987");
+  checkStr("override IOPlatformSerialNumber on IOPlatformExpertDevice",
+           propXml(pedNode, "IOPlatformSerialNumber"), "<string>C02CUSTOM987</string>");
+  checkStr("override serial-number on IOPlatformExpertDevice",
+           propBytes(pedNode, "serial-number"), std::string("C02CUSTOM987\0", 13));
+  checkStr("override IOPlatformSerialNumber on AppleARMPE",
+           propXml(armNode, "IOPlatformSerialNumber"), "<string>C02CUSTOM987</string>");
+
+  // Clearing the override restores the registry's default serial number.
+  iokit::set_serial("");
+  checkStr("restored default IOPlatformSerialNumber",
+           propXml(pedNode, "IOPlatformSerialNumber"), "<string>F2LXJ0NN0D27</string>");
 
   std::string rm = std::string("rm -rf ") + root;
   system(rm.c_str());

@@ -1,0 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="panel_brightness">Kecerahan iDroid</string>
+    <string name="panel_brightness_follow">Ikuti kecerahan sistem</string>
+</resources>

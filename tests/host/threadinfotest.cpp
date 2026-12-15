@@ -135,6 +135,7 @@ void dump_state() {}
 
 namespace trap {
 void dispatch(Ctx&, int) {}
+void task_counters(int, uint8_t (&)[96], bool) {}
 int translate_signal(int s) { return s; }
 bool deliver_signal(int, const siginfo_t*, ucontext_t*) { return false; }
 int32_t audit_auid_of(int32_t) { return -1; }

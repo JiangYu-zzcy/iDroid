@@ -86,7 +86,7 @@ Sys open_route_socket(int type) {
 // Tracks PF_SYSTEM control socketpairs: inert controls use non-blocking sends so their
 // unread peer buffer never stalls, while com.apple.network.statistics (id 2) answers
 // Darwin ntstat queries on the peer end.
-constexpr int kInertBits = 1024;
+constexpr int kInertBits = 65536;
 constexpr uint32_t kNstatCtlId = 2;
 std::atomic<uint64_t> g_inert_ctl[kInertBits / 64];
 
@@ -1181,6 +1181,7 @@ Sys open_socket(int domain, int type, int protocol) {
     if (keep < 0) { close(pair[0]); return Sys::fail(d::EMFILE_); }
     set_inert_ctl(pair[0], true);
     ctl_register(pair[0], keep);
+    kevent::socket_waiting(pair[0]);
     return Sys::ok(pair[0]);
   }
   ILOG(kMissing, "socket domain %d type %d protocol %d (%s)", domain, type, protocol, g_exe_path);
@@ -2204,6 +2205,18 @@ Sys net_ctl_write(int fd, const void* buf, size_t len) {
   return Sys::fail(d::EBADF_);
 }
 
+bool net_is_internal_fd(int fd) {
+  if (fd < 0) return false;
+  {
+    std::lock_guard<std::mutex> lock(g_necp_lock);
+    if (fd == g_route_source) return true;
+  }
+  std::lock_guard<std::mutex> lock(g_ctl_lock);
+  for (const auto& s : g_ctl_sockets)
+    if (s.peer == fd) return true;
+  return false;
+}
+
 void net_fd_closed(int fd) {
   set_inert_ctl(fd, false);
   ctl_close(fd);
@@ -2442,6 +2455,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
           memcpy(&ctl_id, gp<uint8_t>(a[1]) + 4, 4);
           ctl_connect(fd, ctl_id);
         }
+        kevent::socket_connecting(fd);
         *out = Sys::ok();  // PF_SYSTEM control socket
       } else if (e) *out = Sys::fail(e);
       else {

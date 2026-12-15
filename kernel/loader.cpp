@@ -78,6 +78,12 @@ bool needs_metal() {
     return !gpu::kept_from_here();
   return true;
 }
+// A process excluded with --gpu-not has no accelerator even when the
+// window server uses Metal. Its private app patches must not cross exec.
+bool g_cache_cpu_apps = false;
+bool needs_cpu_apps() {
+  return identity::phone() && (!gpu::present() || gpu::kept_from_here());
+}
 bool g_cache_overflow = false;
 
 template <typename T>
@@ -239,8 +245,9 @@ void restore_metal_compositor() {
 // before fwprep kept it) stays as it is, drawn on the CPU. Where the window server is kept
 // from the GPU (--gpu-not backboardd: a GPU that draws for the apps alone), the words are
 // those of fwprep's second file, which has all but the window server's (appsRestoreFile).
-// With software compositing, idroid-cpu supplies this cache's fallbacks.
-// Its terminator keeps a short read from installing a partial overlay.
+// With software compositing, idroid-cpu supplies this cache's fallbacks;
+// for a phone process without Metal, idroid-cpu-apps supplies app fallbacks.
+// Their terminators keep a short read from installing a partial overlay.
 void apply_cache_words(const char* host_dir, const char* file) {
   char p[path::kMax];
   snprintf(p, sizeof p, "%s/%s", host_dir, file);
@@ -253,7 +260,7 @@ void apply_cache_words(const char* host_dir, const char* file) {
   ssize_t n = read(fd, text, sizeof text - 1);
   close(fd);
   if (n < 38 || n == sizeof(text) - 1 || memchr(text, 0, n)) return;
-  if (strcmp(file, "idroid-cpu") == 0) {
+  if (strcmp(file, "idroid-cpu") == 0 || strcmp(file, "idroid-cpu-apps") == 0) {
     if (memcmp(text + n - 4, "end\n", 4) != 0) return;
     n -= 4;
   }
@@ -649,6 +656,8 @@ void map_shared_cache(const char* guest_dir) {
   if (identity::ios() && (!gpu::present() || gpu::kept_from("backboardd"))) {
     apply_cache_words(host, "idroid-cpu");
   }
+  g_cache_cpu_apps = needs_cpu_apps();
+  if (g_cache_cpu_apps) apply_cache_words(host, "idroid-cpu-apps");
   if (identity::phone()) set_counter_rate();
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
@@ -693,7 +702,8 @@ void map_shared_cache(const char* guest_dir) {
 }
 
 void reset_and_map_shared_cache(const char* guest_dir) {
-  if (g_cache_ready && g_cache_metal == needs_metal() && !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
+  if (g_cache_ready && g_cache_metal == needs_metal() && g_cache_cpu_apps == needs_cpu_apps() &&
+      !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
     vm::reset_keeping(g_ro_ranges, g_nro_ranges);
     g_nknown = 0;
     register_file(g_cache.dev, g_cache.ino, cache_guest_path());

@@ -29,6 +29,7 @@ public final class MainActivity extends Activity {
 
     private PanelLink link;
     private MicLink mic;
+    private MotionLink motionLink;
     private AudioLink sound;
     private CameraLink camera;
     private HapticLink haptics;         // iOS's haptics, for this device's motor
@@ -45,6 +46,7 @@ public final class MainActivity extends Activity {
     private volatile boolean muteReplay;  // the answer's: the level from before it is not applied
     private PanelView panel;
     private GuestQuickActions quickActions;
+    private PerformanceOverlay performance;
     private HomeReady homeReady;
     private OrientationLockSync orientationLock;
     private int appliedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
@@ -101,16 +103,22 @@ public final class MainActivity extends Activity {
         android.widget.FrameLayout all = new android.widget.FrameLayout(this);
         macRoot = all;
         all.addView(panel);
-        macControls = new MacControls(this, () -> link);
         macExternal = new MacExternalDisplay(this, panel,
                 (available, active, label) -> {
                     if (macControls != null) macControls.setExternalDisplay(available, active, label);
                 },
                 event -> macControls != null && macControls.handleKeyEvent(event),
                 this::scheduleKeyRelease);
-        macControls.setOnExternalToggle(macExternal::toggle);
+        macControls = newMacControls();
         all.addView(macControls);
         return all;
+    }
+
+    private MacControls newMacControls() {
+        MacControls controls = new MacControls(this, () -> link);
+        if (macExternal != null) controls.setOnExternalToggle(macExternal::toggle);
+        controls.setOnBarChange(() -> syncPerformanceOverlay(isInPictureInPictureMode()));
+        return controls;
     }
 
     private void syncMacDisplay() {
@@ -126,11 +134,11 @@ public final class MainActivity extends Activity {
     private void rebuildMacControls() {
         boolean wasKeyboard = macControls.isKeyboardOpen();
         boolean wasBar = macControls.isBarOpen();
+        macControls.setOnBarChange(null);
         if (wasBar) macControls.closeBar();
         macControls.releaseAllKeys();
         macRoot.removeView(macControls);
-        macControls = new MacControls(this, () -> link);
-        if (macExternal != null) macControls.setOnExternalToggle(macExternal::toggle);
+        macControls = newMacControls();
         macRoot.addView(macControls);
         if (wasKeyboard) macControls.setKeyboardOpen(true);
         else if (wasBar) macControls.setBarOpen(true);
@@ -241,16 +249,26 @@ public final class MainActivity extends Activity {
                         .show();
             }
         }
-        if (watch) setContentView(withWatchCase(panel));
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        android.view.View content;
+        if (watch) content = withWatchCase(panel);
         else if (mac) {
-            setContentView(withMacControls(panel));
+            content = withMacControls(panel);
             macControls.reloadPrefs();
             macControls.updateHardwareKeyboard(getResources().getConfiguration());
-        } else if (device == Device.PAD) setContentView(panel.withZoomButton());
-        else {
-            setContentView(Build.VERSION.SDK_INT >= 30 ? aboveNavigationBar(panel) : panel);
-            if (hasPip(this)) panel.onLayout(this::updatePip);
-        }
+        } else if (device == Device.PAD) content = panel.withZoomButton();
+        else content = Build.VERSION.SDK_INT >= 30 ? aboveNavigationBar(panel) : panel;
+        root.addView(content, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        performance = new PerformanceOverlay(this, panel);
+        android.widget.FrameLayout.LayoutParams overlayParams = new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        overlayParams.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
+        root.addView(performance, overlayParams);
+        setContentView(root);
+        if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
@@ -632,6 +650,12 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void syncPerformanceOverlay(boolean inPip) {
+        if (performance == null) return;
+        boolean hidden = !resumed || inPip
+                || (macControls != null && macControls.isBarOpen());
+        performance.sync(hidden);
+    }
     @Override
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
@@ -642,6 +666,7 @@ public final class MainActivity extends Activity {
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
             if (bootHelp != null) bootHelp.hide();
+            syncPerformanceOverlay(true);
             panel.cancelTouches();
             if (camera != null) camera.pause();
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -653,6 +678,7 @@ public final class MainActivity extends Activity {
                 openCameraLink();
                 applyImmersiveMode();
                 updatePip();
+                syncPerformanceOverlay(false);
             }
         }
     }
@@ -662,6 +688,7 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         if (modes != null) modes.appearance(newConfig);
         if (link != null) link.refreshDisplayRotation();
+        if (motionLink != null) motionLink.refreshDisplay(this);
         syncMacDisplay();
         if (newConfig.densityDpi != lastDensityDpi) {
             lastDensityDpi = newConfig.densityDpi;
@@ -690,6 +717,7 @@ public final class MainActivity extends Activity {
         WindowBrightness.apply(this);
         if (brightness != null) brightness.reapply();  // guest slider wins over WindowBrightness
         applyImmersiveMode();
+        syncPerformanceOverlay(isInPictureInPictureMode());
     }
 
     @Override
@@ -697,6 +725,7 @@ public final class MainActivity extends Activity {
         resumed = false;
         returnKey.cancel();
         if (bootHelp != null) bootHelp.hide();
+        if (performance != null) performance.stop();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         if (mic != null) mic.focus(false);
@@ -828,7 +857,10 @@ public final class MainActivity extends Activity {
         if (host != null) host.start();
         if (modes != null) modes.start();
         if (macExternal != null) macExternal.start();
+        if (Device.current(this) == Device.PHONE) motionLink = MotionLink.start(this);
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
+        // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
+        if (Device.current(this).ios()) SendToAndroid.start(this);
     }
 
     /**
@@ -1004,6 +1036,7 @@ public final class MainActivity extends Activity {
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);
         if (macControls != null) macControls.releaseAllKeys();
+        if (motionLink != null) { motionLink.release(); motionLink = null; }
         LocationLink.stop(this);
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
         if (orientationLock != null) orientationLock.stop();

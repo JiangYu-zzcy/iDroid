@@ -17,9 +17,10 @@
 // decrypt them. Unsigned arm64 Mach-O binaries in the bundle are given an ad-hoc code
 // signature (LC_CODE_SIGNATURE), because dyld refuses unsigned code even though ikernel
 // accepts any signature. The main executables among them (the app's, its extensions') are
-// signed as a development signature would sign them, with a team and the entitlements
-// that make TEAM.BUNDLE_ID their keychain access group: securityd refuses keychain calls
-// from a client whose entitlements name no access group (errSecMissingEntitlement).
+// signed—or re-signed if their existing signature lacks keychain entitlements—with a team
+// and the entitlements that make TEAM.BUNDLE_ID their keychain access group: securityd
+// refuses keychain calls from a client whose entitlements name no access group
+// (errSecMissingEntitlement).
 //
 // It also tells the app when the Home Screen is up (SpringBoard has finished starting, its
 // Apple logo boot screen gone): it writes kHomeReady, which the app watches (HomeReady.java)
@@ -345,17 +346,20 @@ static NSDictionary* bundleInfo(NSString* dir, NSMutableDictionary<NSString*, id
   return ok ? info : nil;
 }
 
-// Ad-hoc signs the Mach-O at `path` if it is unsigned. Its signing identifier is its parent
-// bundle's CFBundleIdentifier if an Info.plist sits beside it, otherwise its own name. The
-// main executable of an app or app extension bundle also gets the team and entitlements.
-static enum AdhocSignResult signBinary(NSString* path, NSMutableDictionary<NSString*, id>* cache) {
+// Ad-hoc signs the Mach-O at `path` if it is unsigned, or re-signs an app/appex main
+// executable whose existing signature lacks keychain entitlements. Its signing identifier
+// is its parent bundle's CFBundleIdentifier if an Info.plist sits beside it, otherwise its
+// own name. The main executable of an app or app extension bundle gets the team and
+// keychain entitlements.
+static enum AdhocSignResult signBinary(NSString* path, NSMutableDictionary<NSString*, id>* cache,
+                                         BOOL allowResign) {
   NSString* dir = path.stringByDeletingLastPathComponent;
   NSDictionary* info = bundleInfo(dir, cache);
   NSString* ident = info ? info[@"CFBundleIdentifier"] : path.lastPathComponent;
   id exe = info[@"CFBundleExecutable"];
   BOOL main = [exe isKindOfClass:NSString.class] && [exe isEqualToString:path.lastPathComponent] &&
               ([dir.pathExtension isEqualToString:@"app"] || [dir.pathExtension isEqualToString:@"appex"]);
-  struct AdhocSignInfo sign = {ident.UTF8String, kSideloadTeam, NULL, 0, NULL, 0};
+  struct AdhocSignInfo sign = {ident.UTF8String, kSideloadTeam, NULL, 0, NULL, 0, !allowResign};
   uint8_t *xml = NULL, *der = NULL;
   if (main && !adhoc_app_entitlements(kSideloadTeam, ident.UTF8String, &xml, &sign.ents_xml_len, &der,
                                       &sign.ents_der_len))
@@ -518,11 +522,14 @@ static NSString* installEntry(NSString* entry, NSString** name, NSString** insta
   infoCache[app] = info;
   unsigned signedCount = 0;
   NSString* signError = nil;
+  // kernel/bsd.cpp's folder_provider() and GuestFiles.differs() compare the bundled Assistant's
+  // binaries byte-for-byte with the APK copy, so keep existing signatures intact for it.
+  BOOL allowResign = ![bundleID isEqual:@"dev.idroid.install"];
   for (NSString* rel in entries) {
     @autoreleasepool {
       NSString* full = [app stringByAppendingPathComponent:rel];
       chmod(full.fileSystemRepresentation, 0755);
-      enum AdhocSignResult sr = signBinary(full, infoCache);
+      enum AdhocSignResult sr = signBinary(full, infoCache, allowResign);
       if (sr == ADHOC_SIGN_SIGNED) {
         ++signedCount;
       } else if (sr == ADHOC_SIGN_ERROR) {

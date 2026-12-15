@@ -118,6 +118,13 @@
     <string name="time_left">about %1$s left</string>
     <string name="notification_title_install">Preparing the iOS firmware</string>
     <string name="firmware_delete">Delete the download</string>
+    <string name="staging_clean">Clear unfinished installation</string>
+    <string name="staging_title">Clear unfinished installation for %1$s?</string>
+    <string name="staging_detail">This deletes only the unpacked temporary files. You can resume the download or use your local IPSW again. Installed systems and their data are kept.</string>
+    <string name="staging_working">Clearing temporary installation files…</string>
+    <string name="staging_cleared">Temporary installation files cleared.</string>
+    <string name="staging_changed">The selected device or its installation changed. Nothing was deleted.</string>
+    <string name="staging_failed">Some temporary files remain. Try clearing them again.</string>
 
     <string name="notice_title">Expect a slow iPhone</string>
     <string name="notice_banner_title">This device is below what iDroid recommends</string>
@@ -206,6 +213,16 @@
     <string name="settings_watch_charger">Watch on its charger</string>
     <string name="settings_watch_charger_on">Charges with this phone, and shows Nightstand mode when left alone</string>
     <string name="settings_watch_charger_off">On the wrist, running on its battery</string>
+    <string name="settings_serial">Serial number</string>
+    <string name="settings_serial_default">%1$s (default)</string>
+    <string name="settings_serial_detail">Reported to %1$s (Settings › General › About). Letters and digits only; leave blank for the default (%2$s). Takes effect after restarting %1$s.</string>
+    <string name="settings_serial_random">Random</string>
+    <string name="settings_serial_invalid">Use 1–32 ASCII letters or digits.</string>
+    <string name="settings_serial_saved">Serial number saved. Restart %1$s to apply.</string>
+    <string name="settings_serial_failed">Could not save the serial number: %1$s</string>
+    <string name="settings_serial_restart">Restart %1$s now?</string>
+    <string name="settings_serial_restart_detail">The new serial number takes effect on the next boot. Restarting %1$s powers off the running session.</string>
+    <string name="settings_serial_restart_now">Restart</string>
     <string name="settings_device_busy">A firmware is being downloaded or installed. Pause it or let it finish first.</string>
     <string name="settings_delete_system">Delete a system</string>
     <string name="settings_delete_system_detail">Free the storage an installed system takes</string>
@@ -246,6 +263,8 @@
     <string name="settings_turnip_ubwc_hint">UBWC On + Flag Hint</string>
     <string name="settings_turnip_ubwc">UBWC On</string>
     <string name="settings_turnip_sysmem">Sysmem Fallback</string>
+    <string name="settings_performance">Performance overlay</string>
+    <string name="settings_performance_detail">Delivered frame rate, screen refresh and guest target</string>
     <string name="settings_feedback">Report a problem</string>
     <string name="settings_feedback_detail">On GitHub: a bug report, a question or an idea</string>
     <string name="settings_logs">Share logs</string>

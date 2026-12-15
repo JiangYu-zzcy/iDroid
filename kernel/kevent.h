@@ -12,6 +12,7 @@ namespace idroid::kevent {
 
 trap::Sys kqueue_create();
 bool is_kqueue(int fd);
+bool is_internal_fd(int fd);
 // Register the process's NECP notification source on the existing epoll thread.
 bool watch_network(int fd);
 // After publishing a child or registering an EVFILT_PROC, enable the local

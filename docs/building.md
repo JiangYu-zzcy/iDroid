@@ -115,8 +115,8 @@ run these commands in `tools/fwprep`.
 ```
 
 `build/host/fwprep` (built by `scripts/build-fwprep.sh host`) can inspect and unpack AEA
-archives and APFS images directly on macOS ([`ipsw`](https://github.com/blacktop/ipsw) works
-too):
+archives, plain APFS images, and APFS-backed UDIF disk images (`.dmg`; HFS+ images are not
+supported) directly on macOS ([`ipsw`](https://github.com/blacktop/ipsw) works too):
 
 ```sh
 build/host/fwprep ls IMAGE.aea [PATH]

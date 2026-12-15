@@ -630,7 +630,7 @@ func TestPhoneAndPadDisplayPatches(t *testing.T) {
 		if found := slices.ContainsFunc(activePatches, func(p codePatch) bool { return p.addr == 0x1A88B49DC }); found != (uuid != unknown) {
 			t.Errorf("cache %s selected snapshot gamut patch: %t", uuid, found)
 		}
-		for _, addr := range []uint64{0x18BFF7CAC, 0x18C07A738} {
+		for _, addr := range []uint64{0x18BFF7CAC, 0x18C07A738, 0x227045778, 0x2270457B8} {
 			found := slices.ContainsFunc(activePatches, func(p codePatch) bool { return p.addr == addr })
 			if found != (uuid == phoneCacheUUID) {
 				t.Errorf("cache %s selected patch %#x: %t", uuid, addr, found)
@@ -643,6 +643,7 @@ func TestCPUOverlay(t *testing.T) {
 	dir := t.TempDir()
 	main := filepath.Join(dir, "dyld_shared_cache_arm64e")
 	path := filepath.Join(dir, cpuFile)
+	apps := filepath.Join(dir, cpuAppsFile)
 	write := func(name string, b []byte) {
 		t.Helper()
 		if err := os.WriteFile(name, b, 0600); err != nil {
@@ -657,6 +658,9 @@ func TestCPUOverlay(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("overlay for an unknown UUID")
 	}
+	if _, err := os.Stat(apps); !os.IsNotExist(err) {
+		t.Fatal("app overlay for an unknown UUID")
+	}
 
 	id, _ := hex.DecodeString(phoneCacheUUID)
 	copy(header[0x58:], id)
@@ -669,6 +673,7 @@ func TestCPUOverlay(t *testing.T) {
 	codePatches = []codePatch{
 		{cpuSubcache: ".36", addr: 0x10040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x11110000}},
 		{cpuSubcache: ".17", padCPU: true, addr: 0x30040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x22220000}},
+		{cpuSubcache: ".28", cpuApp: true, addr: 0x40040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x33330000}},
 	}
 	activePatches = codePatches
 	unchanged := slices.Clone(b)
@@ -676,6 +681,8 @@ func TestCPUOverlay(t *testing.T) {
 		t.Fatal("CPU-only change reached the shared cache")
 	}
 	write(main+".36", b)
+	le.PutUint64(unchanged[0x40:], 0x40000)
+	write(main+".28", unchanged)
 	le.PutUint64(unchanged[0x40:], 0x30000)
 	b = slices.Clone(unchanged)
 	b[0x1040]++
@@ -695,6 +702,26 @@ func TestCPUOverlay(t *testing.T) {
 		if err != nil || string(got) != "uuid "+phoneCacheUUID+"\n10040 11110000\n30040 22220000\nend\n" {
 			t.Fatalf("bad CPU file %q, %v", got, err)
 		}
+		got, err = os.ReadFile(apps)
+		if err != nil || string(got) != "uuid "+phoneCacheUUID+"\n40040 33330000\nend\n" {
+			t.Fatalf("bad CPU app file %q, %v", got, err)
+		}
+	}
+	write(main+".17", b)
+	if saveCPUOverlay(dir) == nil {
+		t.Fatal("accepted changed code after an update")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("stale CPU overlay remains")
+	}
+	write(main+".17", unchanged)
+	le.PutUint64(b[0x40:], 0x40000)
+	write(main+".28", b)
+	if saveCPUOverlay(dir) == nil {
+		t.Fatal("accepted changed app code")
+	}
+	if _, err := os.Stat(apps); !os.IsNotExist(err) {
+		t.Fatal("stale CPU app overlay remains")
 	}
 	id, _ = hex.DecodeString(padCacheUUID)
 	copy(header[0x58:], id)
@@ -705,12 +732,16 @@ func TestCPUOverlay(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || string(got) != "uuid "+padCacheUUID+"\n30040 22220000\nend\n" {
 		t.Fatalf("pad must only get shared targets: %q, %v", got, err)
 	}
+	if _, err := os.Stat(apps); !os.IsNotExist(err) {
+		t.Fatal("app overlay written for pad UUID")
+	}
+	le.PutUint64(b[0x40:], 0x30000)
 	write(main+".17", b)
 	if saveCPUOverlay(dir) == nil {
-		t.Fatal("accepted changed code after an update")
+		t.Fatal("accepted changed pad code after an update")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("stale CPU overlay remains")
+		t.Fatal("stale pad CPU overlay remains")
 	}
 }
 

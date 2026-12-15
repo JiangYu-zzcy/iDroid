@@ -53,6 +53,55 @@ series() {
     fi
 }
 
+# series_blobs REV NAME OUT: writes "<blob-sha> <patch-name>" lines in REV's series order.
+# Fails if REV has patches without a series file or a series entry missing from REV's tree.
+series_blobs() {
+    local rev=$1 name=$2 out=$3
+    : > "$out"
+    if ! git -C "$REPO" cat-file -e "$rev:gpu/patches/$name/series" 2>/dev/null; then
+        if git -C "$REPO" ls-tree "$rev" -- "gpu/patches/$name/" | grep -q '\.patch$'; then
+            return 1
+        fi
+        return 0
+    fi
+    local tmp_tree tmp_ser
+    tmp_tree=$(mktemp)
+    tmp_ser=$(mktemp)
+    git -C "$REPO" ls-tree "$rev" -- "gpu/patches/$name/" > "$tmp_tree"
+    git -C "$REPO" show "$rev:gpu/patches/$name/series" > "$tmp_ser"
+    if ! awk -v prefix="gpu/patches/$name/" '
+        mode == 0 {
+            path = $4
+            if (index(path, prefix) == 1) {
+                rel = substr(path, length(prefix) + 1)
+                if (rel ~ /\.patch$/) {
+                    patch_count++
+                    if (($1 == "100644" || $1 == "100755") && $2 == "blob" &&
+                        rel != ".patch" && substr(rel, 1, 1) != "." && substr(rel, 1, 1) != "-") {
+                        sha[rel] = $3
+                    }
+                }
+            }
+            next
+        }
+        mode == 1 {
+            sub(/\r$/, "")
+            sub(/^[ \t]+/, "")
+            sub(/[ \t]+$/, "")
+            if ($0 == "" || substr($0, 1, 1) == "#") next
+            if (!($0 in sha) || ($0 in seen)) { bad = 1; exit 1 }
+            seen[$0] = 1
+            seen_count++
+            print sha[$0], $0
+        }
+        END { if (bad || seen_count == 0 || seen_count != patch_count) exit 1 }
+    ' mode=0 "$tmp_tree" mode=1 "$tmp_ser" > "$out"; then
+        rm -f "$tmp_tree" "$tmp_ser"
+        return 1
+    fi
+    rm -f "$tmp_tree" "$tmp_ser"
+}
+
 # first_changed_patch NAME: 1-based index of the first patch in gpu/patches/NAME that differs
 # from IDROID_GPU_PATCH_BASE (1 if anything earlier or external changed; 0 if unchanged).
 first_changed_patch() {
@@ -72,7 +121,7 @@ first_changed_patch() {
         echo 1
         return 0
     fi
-    if ! git -C "$REPO" diff --quiet "$base" HEAD -- "gpu/patches/$name" ":!gpu/patches/$name/*.patch"; then
+    if ! git -C "$REPO" diff --quiet "$base" HEAD -- "gpu/patches/$name" ":!gpu/patches/$name/*.patch" ":!gpu/patches/$name/series"; then
         echo 1
         return 0
     fi
@@ -88,8 +137,11 @@ first_changed_patch() {
     local tmp_base tmp_head i=1 start=0 b_line h_line
     tmp_base=$(mktemp)
     tmp_head=$(mktemp)
-    git -C "$REPO" ls-tree "$base" -- "gpu/patches/$name/" | awk '$4 ~ /\.patch$/ {print $3, $4}' | LC_ALL=C sort -k2 > "$tmp_base"
-    git -C "$REPO" ls-tree HEAD -- "gpu/patches/$name/" | awk '$4 ~ /\.patch$/ {print $3, $4}' | LC_ALL=C sort -k2 > "$tmp_head"
+    if ! series_blobs "$base" "$name" "$tmp_base" || ! series_blobs HEAD "$name" "$tmp_head"; then
+        rm -f "$tmp_base" "$tmp_head"
+        echo 1
+        return 0
+    fi
     while true; do
         b_line=$(sed -n "${i}p" "$tmp_base")
         h_line=$(sed -n "${i}p" "$tmp_head")

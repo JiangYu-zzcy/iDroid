@@ -69,6 +69,7 @@ void after_fork(bool child);
 int open_kev_socket();
 bool set_kev_filter(int fd, uint64_t arg, trap::Sys* out);
 void on_fd_closed(int fd);
+bool is_internal_fd(int fd);
 
 // Handles Apple80211 ioctls (SIOCGA80211 / SIOCSA80211) and interface write acks.
 // Returns true if handled.

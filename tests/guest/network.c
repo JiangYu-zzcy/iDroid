@@ -165,13 +165,15 @@ static int datagram(struct sockaddr* addr);
 static int sockopts_and_close_reuse(void);
 static int listener(void);
 static int through_dup(int edge);
+static int evfilt_sock_through_dup(void);
 static int http(int port);
 
 int main(int argc, char** argv) {
   struct sockaddr_in v4 = {.sin_len = sizeof v4, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
   struct sockaddr_in6 v6 = {.sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
   int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6) | sockopts_and_close_reuse() |
-            listener() | through_dup(0) | through_dup(1) | interfaces() | routing_socket() | refused();
+            listener() | through_dup(0) | through_dup(1) | evfilt_sock_through_dup() | interfaces() |
+            routing_socket() | refused();
   if (argc == 2) bad |= http(atoi(argv[1]));
   puts(bad ? "FAILED" : "done");
   return bad;
@@ -347,6 +349,111 @@ out:
   if (c2 >= 0) close(c2);
   if (c >= 0) close(c);
   if (ls2 >= 0) close(ls2);
+  if (ls >= 0) close(ls);
+  if (kq >= 0) close(kq);
+  return bad;
+}
+
+// EVFILT_SOCK must stay armed across dup / F_DUPFD_CLOEXEC after connect() (including
+// descriptors >= 1024 and non-TCP Unix socketpairs), while listening sockets, unconnected
+// PF_SYSTEM control sockets, and unconnected streams reusing a released fileport
+// descriptor must stay quiet.
+static int evfilt_sock_through_dup(void) {
+  enum { sock_filter = -13, connected = 0x800, disconnected = 0x1000 };
+  struct sockaddr_in addr = {.sin_len = sizeof addr, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t size = sizeof addr;
+  struct timespec none = {0, 50000000}, wait = {3, 0};
+  struct kevent64_s ev;
+  int kq = kqueue(), ls = socket(AF_INET, SOCK_STREAM, 0), ctl = socket(32 /*PF_SYSTEM*/, SOCK_DGRAM, 2 /*SYSPROTO_CONTROL*/);
+  int c = -1, c_lo = -1, c_hi = -1, s = -1, u = -1, u2 = -1, sp[2] = {-1, -1}, sp_hi = -1, bad = 1;
+  if (kq < 0 || ls < 0 || ctl < 0 || bind(ls, (struct sockaddr*)&addr, size) || listen(ls, 4) ||
+      getsockname(ls, (struct sockaddr*)&addr, &size)) {
+    perror("EVFILT_SOCK dup: setup");
+    goto out;
+  }
+  ev = (struct kevent64_s){.ident = (uint64_t)ls, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,
+                           .fflags = connected};
+  if (kevent64(kq, &ev, 1, &ev, 1, 0, &none) != 0) {
+    printf("EVFILT_SOCK dup: listening socket reported NOTE_CONNECTED\n");
+    goto out;
+  }
+  ev = (struct kevent64_s){.ident = (uint64_t)ctl, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,
+                           .fflags = connected};
+  if (kevent64(kq, &ev, 1, &ev, 1, 0, &none) != 0) {
+    printf("EVFILT_SOCK dup: unconnected PF_SYSTEM control socket reported NOTE_CONNECTED\n");
+    goto out;
+  }
+  c = socket(AF_INET, SOCK_STREAM, 0);
+  if (c < 0 || fcntl(c, F_SETFL, O_NONBLOCK)) { perror("EVFILT_SOCK dup: socket"); goto out; }
+  if (connect(c, (struct sockaddr*)&addr, sizeof addr) != 0 && errno != EINPROGRESS) {
+    perror("EVFILT_SOCK dup: connect");
+    goto out;
+  }
+  c_lo = dup(c);
+  c_hi = fcntl(c, F_DUPFD_CLOEXEC, 1050);
+  close(c);
+  c = -1;
+  if (c_lo < 0 || c_hi < 1050) { perror("EVFILT_SOCK dup: dup/F_DUPFD_CLOEXEC"); goto out; }
+  struct kevent64_s regs[2] = {
+      {.ident = (uint64_t)c_lo, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT, .fflags = connected | disconnected},
+      {.ident = (uint64_t)c_hi, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT, .fflags = connected | disconnected},
+  };
+  if (kevent64(kq, regs, 2, NULL, 0, 0, NULL) != 0) { perror("EVFILT_SOCK dup: register"); goto out; }
+  int seen = 0;
+  for (int i = 0; i < 2 && kevent64(kq, NULL, 0, &ev, 1, 0, &wait) == 1; ++i) {
+    if (ev.filter != sock_filter || !(ev.fflags & connected)) goto out;
+    if (ev.ident == (uint64_t)c_lo) seen |= 1;
+    else if (ev.ident == (uint64_t)c_hi) seen |= 2;
+  }
+  if (seen != 3) { printf("EVFILT_SOCK dup: ready %d of 3 (lo=%d hi=%d)\n", seen, c_lo, c_hi); goto out; }
+  s = accept(ls, NULL, NULL);
+  // Connected AF_UNIX SOCK_STREAM socketpair duplicated above 1024 must report connect and disconnect.
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp) != 0) { perror("EVFILT_SOCK dup: socketpair"); goto out; }
+  sp_hi = fcntl(sp[0], F_DUPFD_CLOEXEC, 1050);
+  if (sp_hi < 1050) { perror("EVFILT_SOCK dup: unix F_DUPFD_CLOEXEC"); goto out; }
+  ev = (struct kevent64_s){.ident = (uint64_t)sp_hi, .filter = sock_filter,
+                           .flags = EV_ADD | EV_CLEAR | EV_DISPATCH, .fflags = connected | disconnected};
+  if (kevent64(kq, &ev, 1, &ev, 1, 0, &wait) != 1 || ev.filter != sock_filter || !(ev.fflags & connected)) {
+    printf("EVFILT_SOCK dup: high unix socketpair missed NOTE_CONNECTED (fd=%d)\n", sp_hi);
+    goto out;
+  }
+  ev = (struct kevent64_s){.ident = (uint64_t)sp_hi, .filter = sock_filter,
+                           .flags = EV_ADD | EV_ENABLE | EV_CLEAR | EV_DISPATCH, .fflags = disconnected};
+  if (kevent64(kq, &ev, 1, NULL, 0, 0, NULL) != 0) { perror("EVFILT_SOCK dup: unix re-arm"); goto out; }
+  close(sp[1]);
+  sp[1] = -1;
+  if (kevent64(kq, NULL, 0, &ev, 1, 0, &wait) != 1 || ev.filter != sock_filter || !(ev.fflags & disconnected)) {
+    printf("EVFILT_SOCK dup: high unix socketpair missed NOTE_DISCONNECTED (fd=%d)\n", sp_hi);
+    goto out;
+  }
+  // Release a connected socket's fileport, then reuse its private descriptor for an unconnected stream.
+  fileport_t fp = MACH_PORT_NULL;
+  if (fileport_makeport(c_lo, &fp)) { perror("EVFILT_SOCK dup: fileport connected"); goto out; }
+  mach_port_deallocate(mach_task_self(), fp);
+  u = socket(AF_INET, SOCK_STREAM, 0);
+  if (u < 0 || fileport_makeport(u, &fp)) { perror("EVFILT_SOCK dup: fileport unconnected"); goto out; }
+  u2 = fileport_makefd(fp);
+  mach_port_deallocate(mach_task_self(), fp);
+  if (u2 < 0) { perror("EVFILT_SOCK dup: fileport_makefd"); goto out; }
+  ev = (struct kevent64_s){.ident = (uint64_t)u2, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,
+                           .fflags = connected | disconnected};
+  if (kevent64(kq, &ev, 1, &ev, 1, 0, &none) != 0) {
+    printf("EVFILT_SOCK dup: unconnected stream via reused fileport fired fflags=%#x\n", ev.fflags);
+    goto out;
+  }
+  bad = 0;
+out:
+  printf("EVFILT_SOCK through dup: %s\n", bad ? "failed" : "ok");
+  if (sp_hi >= 0) close(sp_hi);
+  if (sp[1] >= 0) close(sp[1]);
+  if (sp[0] >= 0) close(sp[0]);
+  if (u2 >= 0) close(u2);
+  if (u >= 0) close(u);
+  if (s >= 0) close(s);
+  if (c_hi >= 0) close(c_hi);
+  if (c_lo >= 0) close(c_lo);
+  if (c >= 0) close(c);
+  if (ctl >= 0) close(ctl);
   if (ls >= 0) close(ls);
   if (kq >= 0) close(kq);
   return bad;

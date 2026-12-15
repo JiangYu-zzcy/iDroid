@@ -279,6 +279,22 @@ bool is_endpoint(int fd) {
   return false;
 }
 
+bool is_internal_fd(int fd) {
+  if (fd < kPrivate) return false;
+  if (is_endpoint(fd)) return true;
+  {
+    std::lock_guard<std::mutex> lock(local_lock);
+    for (const auto& [k, f] : owned)
+      if (f == fd) return true;
+  }
+  {
+    std::lock_guard<std::mutex> lock(server_lock);
+    for (const auto& h : held)
+      if (h.key && h.fd == fd) return true;
+  }
+  return false;
+}
+
 void init(bool try_pidfd) {
   table = shm::make<Table>();
   for (auto& q : shared) {

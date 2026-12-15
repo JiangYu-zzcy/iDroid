@@ -106,7 +106,7 @@ jobs:
                 guest=true; bench=true ;;
               tools/fwprep/*|scripts/build-fwprep.sh)
                 fwprep=true; guest=true ;;
-              tests/guest/*|tests/abi/*|scripts/build-guest.sh|scripts/test-guest.sh|scripts/test-abi.sh|scripts/abi-compare.py|scripts/run.sh|scripts/prepare-data.sh)
+              tests/guest/*|tests/abi/*|guest/panel/*|scripts/build-guest.sh|scripts/test-guest.sh|scripts/test-abi.sh|scripts/abi-compare.py|scripts/run.sh|scripts/prepare-data.sh)
                 guest=true ;;
               scripts/device.sh|guest/installer/*)
                 guest=true; host=true ;;
@@ -181,11 +181,13 @@ jobs:
             app/src/dev/idroid/panel/BundleAssets.java tests/host/BundleAssetsTest.java \
             app/src/dev/idroid/panel/FirmwareRange.java tests/host/FirmwareRangeTest.java \
             app/src/dev/idroid/panel/PanelOutbox.java tests/host/PanelOutboxTest.java \
-            app/src/dev/idroid/panel/OrientationLockSyncState.java tests/host/OrientationLockSyncTest.java
+            app/src/dev/idroid/panel/OrientationLockSyncState.java tests/host/OrientationLockSyncTest.java \
+            app/src/dev/idroid/panel/IosFileTree.java tests/host/IosFileTreeTest.java \
+            app/src/dev/idroid/panel/FirmwareStaging.java tests/host/FirmwareStagingTest.java
           for cls in PhoneDisplayTest PosterCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      ExternalTrackpadTest TorchLinkTest FirmwareChunkLogTest IpaSpaceTest IpaPayloadTest \
                      InstallJobsTest MotionAxesTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest \
-                     OrientationLockSyncTest; do
+                     OrientationLockSyncTest IosFileTreeTest FirmwareStagingTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
 
@@ -385,7 +387,7 @@ jobs:
       # includes a file from elsewhere needs that file named here.
       - id: key
         run: |
-          INPUTS=$(git ls-files -s -- tests/guest tests/abi 'guest/installer/*.h' \
+          INPUTS=$(git ls-files -s -- tests/guest tests/abi 'guest/installer/*.h' guest/panel \
             scripts/build-guest.sh scripts/test-abi.sh scripts/abi-compare.py)
           [ -n "$INPUTS" ]
           echo "key=guest-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

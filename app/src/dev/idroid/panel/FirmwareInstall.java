@@ -70,7 +70,7 @@ final class FirmwareInstall {
     }
 
     static File staging(Context c) {
-        return new File(Kernel.home(c), "root.new");
+        return FirmwareStaging.dir(Kernel.home(c));
     }
 
     /** The step under way, as its name in fwprep's terms, or null. */

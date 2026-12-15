@@ -429,6 +429,25 @@ uint64_t limit_bytes_remaining_for_rss(uint64_t rss) {
 uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
   memset(out, 0, cap * 4);
   switch (flavor) {
+    case 1: case 21: case 26: {  // TASK_ABSOLUTETIME_INFO, TASK_POWER_INFO[_V2]
+      int hp = proc::host_pid_of(pid);
+      if (hp <= 0) return 0;
+      uint8_t counters[96] = {};
+      trap::task_counters(hp, counters, false);
+      uint32_t count = flavor == 1 ? 8 : flavor == 21 ? 12 : 26;
+      if (count > cap) count = cap;
+      memcpy(out, counters + 16, count < 4 ? count * 4 : 16);
+      if (flavor == 1 && count >= 8)
+        memcpy(out + 4, counters + 16, 16);  // threads_user, threads_system
+      if (flavor == 26 && count >= 22) {
+        uint64_t u = 0, s = 0;
+        memcpy(&u, counters + 16, 8);
+        memcpy(&s, counters + 24, 8);
+        uint64_t energy = (u + s) * 40;  // nanojoules estimate
+        memcpy(out + 20, &energy, 8);    // task_energy (arm64 offset 80)
+      }
+      return count;
+    }
     case 2:  // TASK_EVENTS_INFO (osfmk/mach/task_info.h: 8 integer_t = 32 bytes)
       return cap < 8 ? cap : 8;
     case 3: {  // TASK_THREAD_TIMES_INFO (osfmk/mach/task_info.h: 4 integer_t = 16 bytes)
@@ -523,7 +542,7 @@ uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
       memcpy(out, raw, n * 4);
       return n;
     }
-    case 22: {  // TASK_VM_INFO (osfmk/mach/task_info.h, 93 words / 372 bytes, pack(4))
+    case 22: case 23: {  // TASK_VM_INFO[_PURGEABLE] (osfmk/mach/task_info.h, 93 words / 372 bytes, pack(4))
       int32_t hpid = (pid > 0 && pid != proc::self_pid()) ? proc::host_pid_of(pid) : 0;
       uint64_t vsize = 0, rss = 0, rss_peak = 0;
       read_task_mem(hpid, &vsize, &rss, &rss_peak);

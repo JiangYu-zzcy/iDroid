@@ -1204,4 +1204,11 @@ void cpu_reads(uint32_t id) {
   if (local(id, &l) && word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, true);
 }
 
+void cpu_writes(uint32_t id) {
+  Local l;
+  if (!local(id, &l)) return;
+  if (word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, false);
+  word(l, kStSeed)->fetch_add(1);
+}
+
 }  // namespace idroid::iosurface

@@ -399,8 +399,14 @@ the full root-cause breakdown, standalone Vulkan reproducer table, compatibility
 invariants, and performance analysis.
 
 On devices without rasterization ordering, eligible single-sample triangle-list
-draws that use `[[color(n)]]` restart the render pass once before the first
-triangle. An in-pass barrier lets in-place reads see earlier triangles' writes.
+draws that use `[[color(n)]]`, or whose extended-range blend is computed in the
+shader, restart the render pass once before the first triangle. An in-pass barrier
+lets in-place reads see earlier triangles' writes.
+The restart is left out where the draw before, in the same rendering instance,
+was itself such a split draw: the in-pass barrier orders it as it orders the
+split's own triangles. On an Adreno 750 this removed 40 to 50% of the restarts
+Core Animation's material layers cause; the `reims-vgpu: passes over` line in the
+GPU host's log counts them.
 The workaround skips draws with visibility results and
 non-indexed draws whose vertex shader reads draw bases.
 
@@ -471,32 +477,37 @@ has them).
 
 ## The patches
 
-`gpu/patches/NAME/` is this tree's changes to one upstream source as a series:
-`NNNN-subject.patch`, each one change with its reason (`git format-patch`'s, applied in order by
-`git am`). In `work/src/NAME` the series is the branch `idroid`: the pinned commit, then what
-`prepare.sh` does to it where there is one, then a commit for each patch.
-`refs/idroid/base` names the commit the series starts after.
+`gpu/patches/NAME/` is this tree's changes to one upstream source as a series: unnumbered
+`<slug>.patch` files (each one change with its reason, written by `git format-patch` without a
+numeric prefix; duplicate slugs in the same series are disambiguated as `<slug>-2.patch`,
+`<slug>-3.patch`, …) listed in apply order in `gpu/patches/NAME/series` (one filename per line,
+blank lines and `#` comments ignored, applied by `git am`). In `work/src/NAME` the series is the
+branch `idroid`: the pinned commit, then what `prepare.sh` does to it where there is one, then a
+commit for each patch. `refs/idroid/base` names the commit the series starts after.
 
 ```sh
 scripts/gpu-sources.sh          # says whether each working copy matches its patches; applies them
                                 # anew where they or the pin changed and the copy holds no work
-scripts/gpu-sources.sh save     # the working copy's commits -> gpu/patches/NAME (commit those)
+scripts/gpu-sources.sh save     # the working copy's commits -> gpu/patches/NAME/*.patch + series
 ```
 
 - **A new change** is a new commit on `idroid`, its message saying what and why, with a
   `Signed-off-by:` and an `Upstream-Status:` line (below). Then `save`.
 - **A change to an existing patch** goes into that patch's commit:
   `git commit --fixup=<its commit>`, then `git rebase -i --autosquash refs/idroid/base`. Then
-  `save`; only the patches that changed are written again.
+  `save`; only the patches that changed (and `series` if the order or filenames changed) are
+  written again. Inserting, reordering, or dropping a patch no longer renumbers other patch files.
 - **A newer upstream commit:** change the source's line in `gpu/sources.lock` and run
   `scripts/gpu-sources.sh`. It fetches
   the commit, prepares it and applies the series three-way. Where a patch no longer applies,
   `git am` stops at that patch with the conflict in the files: resolve it, `git am --continue`,
   and `save` once the series is through. A patch upstream has taken whole is left out, and the
-  script says so: `save` then drops it from `gpu/patches`.
+  script says so: `save` then drops it from `gpu/patches` and `series` (and removes `series` if
+  no patches remain).
 - **A patch sent upstream:** each patch's message ends with `Upstream-Status:` `Pending` (not
   sent), `Submitted <url>`, or `Inappropriate [why]` (iDroid's alone, as the first of
-  `reims-vgpu`'s). Once upstream has it, delete the patch and move the pin past it.
+  `reims-vgpu`'s). Once upstream has it, delete the patch and its `series` entry (or drop its
+  commit and run `save`) and move the pin past it.
 
 The patches of a source apply in order, and a later one may build on an earlier one's lines:
 `iDroid:` in a message names the commit of this repository (and its pull request) the change came

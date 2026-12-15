@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cris <114834266+crisazas@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:01:48 -0600
+Subject: [PATCH] Runtime: expose writable vertex/fragment buffer slot masks on
+ RenderPipelineState
+
+Expose the vertex and fragment buffer slot bitmasks that draws using a compiled render pipeline can write (or (u32::MAX, u32::MAX) when draws.writes_unbound is set), so reims-vgpu can skip host-visible merge_back syncs on copied buffers bound only to read-only shader slots.
+
+Upstream-Status: Pending
+Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/render.rs | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 6906c6b2db97a74ad4c1eeb56db068835fa340aa..48650eec37406b35abc8d4645e15ea233974379f 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -3655,6 +3655,27 @@ impl RenderPipelineState {
+             || !draws.in_place_colors.is_empty()
+     }
+ 
++    /// No Metal counterpart: bitmasks `(vertex, fragment)` of buffer slots (`0..31`) that draws
++    /// with this pipeline may write. Returns `(u32::MAX, u32::MAX)` if any shader writes through
++    /// an unbound address (`writes_unbound`).
++    pub fn writable_buffer_masks(&self) -> (u32, u32) {
++        let draws = &self.inner.compiled.draws;
++        if draws.writes_unbound {
++            return (u32::MAX, u32::MAX);
++        }
++        let (mut vertex, mut fragment) = (0_u32, 0_u32);
++        for &(table, slot, access) in &draws.buffers {
++            if access.writes() && slot < BUFFER_SLOTS {
++                if table == VERTEX {
++                    vertex |= 1 << slot;
++                } else if table == FRAGMENT {
++                    fragment |= 1 << slot;
++                }
++            }
++        }
++        (vertex, fragment)
++    }
++
+     /// `maxTotalThreadsPerObjectThreadgroup`: a mesh state's object stage's maximum by Metal's
+     /// rule (the threads of the descriptor's required size, else its maximum, else the object
+     /// function's `[[max_total_threads_per_threadgroup(n)]]`, else 1024, as an M3 recorded them;

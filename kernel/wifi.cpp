@@ -899,6 +899,14 @@ void on_fd_closed(int fd) {
   });
 }
 
+bool is_internal_fd(int fd) {
+  if (fd < 0) return false;
+  std::lock_guard<std::mutex> hold(g_kev_lock);
+  for (const auto& s : g_kev_sockets)
+    if (s.write_fd == fd) return true;
+  return false;
+}
+
 bool handle_ioctl(int /*fd*/, uint32_t cmd, uint64_t arg, Sys* out) {
   if (!enabled()) return false;
   if (cmd == 0xc02869c9u || cmd == 0x802869c8u) {  // SIOCGA80211 / SIOCSA80211

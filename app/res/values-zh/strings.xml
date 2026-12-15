@@ -116,6 +116,13 @@
     <string name="time_left">剩余约 %1$s</string>
     <string name="notification_title_install">正在准备 iOS 固件</string>
     <string name="firmware_delete">删除下载</string>
+    <string name="staging_clean">清理未完成的安装</string>
+    <string name="staging_title">清理 %1$s 未完成的安装？</string>
+    <string name="staging_detail">仅删除已解包的临时文件。保留下载进度、本地 IPSW、已安装的系统及其数据。</string>
+    <string name="staging_working">正在清理安装临时文件…</string>
+    <string name="staging_cleared">已清理安装临时文件。</string>
+    <string name="staging_changed">所选设备或安装状态已变化，未删除任何文件。</string>
+    <string name="staging_failed">部分临时文件未能清理，请重试。</string>
 
     <string name="notice_title">iPhone 运行可能较慢</string>
     <string name="notice_banner_title">这台设备未达到 iDroid 的推荐配置</string>
@@ -204,6 +211,16 @@
     <string name="settings_watch_charger">手表放在充电器上</string>
     <string name="settings_watch_charger_on">随手机充电，闲置时进入床头钟模式</string>
     <string name="settings_watch_charger_off">戴在手上，使用电池</string>
+    <string name="settings_serial">序列号</string>
+    <string name="settings_serial_default">%1$s（默认）</string>
+    <string name="settings_serial_detail">向 %1$s（设置 › 通用 › 关于本机）报告的序列号。仅支持英文字母和数字；留空则恢复默认（%2$s）。重启 %1$s 后生效。</string>
+    <string name="settings_serial_random">随机生成</string>
+    <string name="settings_serial_invalid">请输入 1–32 位英文字母或数字。</string>
+    <string name="settings_serial_saved">序列号已保存，重启 %1$s 后生效。</string>
+    <string name="settings_serial_failed">保存序列号失败：%1$s</string>
+    <string name="settings_serial_restart">立即重启 %1$s？</string>
+    <string name="settings_serial_restart_detail">新的序列号会在下次启动时生效。重启会关闭当前运行中的 %1$s。</string>
+    <string name="settings_serial_restart_now">立即重启</string>
     <string name="settings_device_busy">正在下载或安装固件，请先暂停或等它完成。</string>
     <string name="settings_delete_system">删除系统</string>
     <string name="settings_delete_system_detail">释放已安装系统占用的存储空间</string>
@@ -244,6 +261,8 @@
     <string name="settings_turnip_ubwc_hint">启用 UBWC 和标志提示</string>
     <string name="settings_turnip_ubwc">启用 UBWC</string>
     <string name="settings_turnip_sysmem">系统内存回退模式</string>
+    <string name="settings_performance">性能浮层</string>
+    <string name="settings_performance_detail">显示交付帧率、屏幕刷新率和 iOS 请求帧率</string>
     <string name="settings_feedback">反馈问题</string>
     <string name="settings_feedback_detail">在 GitHub 上提交：问题报告、提问或建议</string>
     <string name="settings_logs">分享日志</string>

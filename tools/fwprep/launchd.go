@@ -735,6 +735,10 @@ func jobCmd(args []string) error {
 		if err := ensureMacDisplayOverride(*root); err != nil {
 			return err
 		}
+		// Like Wi-Fi on iOS: a damaged preferences file must not stop the boot.
+		if err := syncMacEthernet(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot set macOS's Ethernet address: %v\n", err)
+		}
 		if err := preferMacLoginJPEG(*root); err != nil {
 			return err
 		}

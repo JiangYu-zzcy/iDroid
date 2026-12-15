@@ -90,6 +90,33 @@ int host_pids(int32_t* out, int cap);
 inline constexpr int kMaxProcs = 512;
 // Snapshot the live guest PIDs for proc_listpids(PROC_ALL_PIDS).
 int guest_pids(int32_t (&out)[kMaxProcs]);
+// Snapshot live guest PIDs matching a proc_listpids filter (ALL/PGRP/UID/RUID/PPID).
+int filter_pids(int type, uint32_t arg, int32_t (&out)[kMaxProcs]);
+
+struct Memory {
+  uint64_t size, resident, peak, anon, file, swap, locked, csw;
+  uint64_t footprint() const { return anon + swap; }
+};
+// Sum of non-PROT_NONE mappings within the guest address range (excludes ikernel's reservation).
+uint64_t guest_vsize(int host_pid);
+bool memory(int host_pid, Memory& out, bool want_vsize = false);
+struct DiskIO {
+  uint64_t read, written;
+};
+DiskIO disk_io(int host_pid);
+
+// Track the process-wide virtual working directory in the shared process table for cross-process queries.
+void set_cwd(const char* guest_cwd);
+bool cwd_of(int32_t pid, char* out, size_t cap);
+
+bool coalition_of_pid(int32_t pid, uint64_t (&ids)[2]);
+struct CoalitionEntry {
+  uint64_t id;
+  uint32_t type;
+  uint32_t tasks;
+};
+int list_coalitions(int type, bool own_only, uint32_t euid, CoalitionEntry* out, int max_out);
+int coalition_pids(uint64_t cid, bool own_only, uint32_t euid, int32_t* out, int max_out, bool* exists_any = nullptr);
 
 struct Transfers {
   std::atomic<uint64_t> reads, writes, read_bytes, written_bytes;

@@ -54,3 +54,9 @@ xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O1 -Wall -fob
 codesign -f -s - --entitlements guest/share/Folder.entitlements "$folder"
 build_share guest/clipboard/main.m -framework FileProvider -o "$app/Install"
 codesign -f -s - --entitlements guest/share/Folder.entitlements "$app"
+
+# Phone motion adapter for Compass and Measure.
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=17.0 -Os -fobjc-arc -Wall -Werror \
+  -dynamiclib -install_name /usr/libexec/idroid-sensors.dylib -framework Foundation -framework CoreLocation \
+  -framework UIKit -framework CoreMotion guest/panel/Motion.m -o "$O/idroid-sensors.dylib"
+codesign -f -s - "$O/idroid-sensors.dylib"

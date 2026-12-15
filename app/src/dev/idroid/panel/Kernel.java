@@ -9,6 +9,10 @@ import android.util.Log;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 
 /**
  * iOS on this device: ikernel (the native library libikernel.so of this package, an
@@ -19,6 +23,12 @@ import java.io.IOException;
 final class Kernel {
     private static final String TAG = "iDroid";
     private static final long PANEL_GONE_MS = 5000;  // for a killed system's panel link to close
+    static final String DEFAULT_SERIAL = "F2LXJ0NN0D27";
+    private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
+    private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
+    static final int MAX_SERIAL_LENGTH = 32;
+    private static final String SERIAL_FIRST = "CDFGHJKMNP";
+    private static final String SERIAL_CHARS = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
     static volatile BootStats stats;
     private static volatile String activeMacPanelSpec;
     private static volatile File lastMacPanelFile;
@@ -74,6 +84,8 @@ final class Kernel {
         stats = boot;
         File home = home(c);
         java.util.List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
+        String customSerial = serial(c);
+        String bootSerial = resolveBootSerial(defaultSerial(c), customSerial, extra);
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
         OrientationLockSync.forget(c);
         new InstallJobs(home).discardPreviews();
@@ -108,6 +120,7 @@ final class Kernel {
         boolean camera = device != Device.PHONE || !safe && c.getSharedPreferences("panel", Context.MODE_PRIVATE)
                 .getBoolean(CameraLink.ENABLED, true);
         GuestFiles.install(c, new File(home, "root"), camera);
+        syncAppliedSerial(home, bootSerial);
         // Hardware rendering, where the GPU's host starts.
         PhoneDisplay display = null;
         String macPanelSpec = null;
@@ -164,6 +177,10 @@ final class Kernel {
             // names, and replaced by a later one of the same name in ikernel.args.
             cmd.add("--system-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
+        }
+        if (customSerial != null) {
+            cmd.add("--serial");
+            cmd.add(customSerial);
         }
         cmd.addAll(extra);
         boolean requestsGpu = BootStats.requestsGpu(cmd);
@@ -324,7 +341,7 @@ final class Kernel {
             for (File f : all) {
                 try {
                     if (Os.stat(f.getPath()).st_uid == android.os.Process.myUid()
-                            && Os.readlink(f + "/exe").endsWith("/libikernel.so")) {
+                            && exePath(Os.readlink(f + "/exe")).endsWith("/libikernel.so")) {
                         alive = true;
                         break;
                     }
@@ -531,6 +548,177 @@ final class Kernel {
         if (f != null) f.delete();
     }
 
+    /** Powers the current device off and waits for its panel link to go away so the next boot starts fresh. */
+    static synchronized void restart(Context c) {
+        synchronized (bootLock) { ++generation; }  // a watcher's end belongs to this boot, not a failure
+        shutdown();
+        long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
+        while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
+            android.os.SystemClock.sleep(50);
+    }
+
+    /** Whether `value` is a valid non-empty ASCII alphanumeric serial number. */
+    static boolean isValidSerial(String value) {
+        if (value == null || value.isEmpty() || value.length() > MAX_SERIAL_LENGTH) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            boolean ok = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /** Generates a random 12-character Apple-style uppercase alphanumeric serial number. */
+    static String randomSerial() {
+        java.security.SecureRandom rng = new java.security.SecureRandom();
+        StringBuilder sb = new StringBuilder(12);
+        sb.append(SERIAL_FIRST.charAt(rng.nextInt(SERIAL_FIRST.length())));
+        for (int i = 1; i < 12; i++) sb.append(SERIAL_CHARS.charAt(rng.nextInt(SERIAL_CHARS.length())));
+        return sb.toString();
+    }
+
+    private static File serialFile(Context c) {
+        return new File(home(c), "serial");
+    }
+
+    private static File appliedSerialFile(File home) {
+        return new File(home, "serial.applied");
+    }
+
+    /** The user-configured serial number for the current device, or null if using the default. */
+    static String serial(Context c) {
+        java.util.List<String> saved = lines(serialFile(c));
+        if (saved.isEmpty()) return null;
+        String s = saved.get(0).trim().toUpperCase(java.util.Locale.US);
+        return isValidSerial(s) ? s : null;
+    }
+
+    /** Default serial number for the current device (matching tools/fwprep/registry.go and macos.go). */
+    static String defaultSerial(Context c) {
+        Device d = Device.current(c);
+        if (d == Device.PAD) return DEFAULT_PAD_SERIAL;
+        if (d == Device.MAC) return DEFAULT_MAC_SERIAL;
+        return DEFAULT_SERIAL;
+    }
+
+    /** The serial number that the guest OS will see on the next boot. */
+    static String effectiveSerial(Context c) {
+        String s = serial(c);
+        return s != null ? s : defaultSerial(c);
+    }
+
+    /**
+     * Saves (or resets, when blank or equal to the device's default) the current device's serial
+     * number, and clears MobileGestalt's on-disk cache so the new value is picked up on next boot.
+     */
+    static void setSerial(Context c, String value) throws IOException {
+        String trimmed = value == null ? "" : value.trim().toUpperCase(java.util.Locale.US);
+        File home = home(c);
+        File f = new File(home, "serial");
+        if (trimmed.isEmpty() || defaultSerial(c).equals(trimmed)) {
+            if (f.exists() && !f.delete()) throw new IOException("cannot remove " + f.getName());
+        } else {
+            if (!isValidSerial(trimmed)) throw new IllegalArgumentException("invalid serial number");
+            writeLineAtomic(f, trimmed);
+        }
+        clearMobileGestaltCache(new File(home, "root"));
+        appliedSerialFile(home).delete();
+    }
+
+    /**
+     * Resolves the serial number ikernel will actually use for this boot, matching kernel/main.cpp's
+     * option precedence: the saved setting (or device default), overridden by any `--serial` in
+     * ikernel.args (last value wins; an empty value clears the override back to default).
+     */
+    static String resolveBootSerial(String defaultSerial, String savedSerial, java.util.List<String> extra) {
+        String effective = savedSerial != null ? savedSerial : defaultSerial;
+        for (int i = 0; i < extra.size(); i++) {
+            String arg = extra.get(i);
+            if (!arg.startsWith("-")) break;
+            if ("--serial".equals(arg) && i + 1 < extra.size()) {
+                String v = extra.get(++i);
+                if (v.length() > 63) v = v.substring(0, 63);  // kernel/iokit.cpp g_serial_override[64]
+                effective = v.isEmpty() ? defaultSerial : v;
+            } else if (!"--no-qos-nice".equals(arg) && i + 1 < extra.size()) {
+                i++;  // every other ikernel option takes one value
+            }
+        }
+        return effective;
+    }
+
+    static void syncAppliedSerial(File home, String want) {
+        File stamp = appliedSerialFile(home);
+        java.util.List<String> prev = lines(stamp);
+        if (!prev.isEmpty() && want.equals(prev.get(0))) return;
+        clearMobileGestaltCache(new File(home, "root"));
+        try {
+            writeLineAtomic(stamp, want);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot record applied serial", e);
+        }
+    }
+
+    private static void writeLineAtomic(File dst, String line) throws IOException {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs())
+            throw new IOException("cannot create " + parent);
+        File fresh = new File(dst.getPath() + ".new");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(fresh)) {
+            out.write((line + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        if (!fresh.renameTo(dst)) {
+            fresh.delete();
+            throw new IOException("cannot replace " + dst.getName());
+        }
+    }
+
+    /**
+     * Removes on-disk MobileGestalt caches strictly inside the selected guest root, skipping any
+     * symlinked directory component so a guest-controlled link cannot redirect deletion outside.
+     */
+    static void clearMobileGestaltCache(File root) {
+        Path base = root.toPath();
+        if (!Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) return;
+        deleteGuestRegularFile(base, "private", "var", "mobile", "Library", "Caches", "com.apple.MobileGestalt.plist");
+        Path sg = walkRealDirs(base, "private", "var", "containers", "Shared", "SystemGroup");
+        if (sg == null) return;
+        try (DirectoryStream<Path> groups = Files.newDirectoryStream(sg)) {
+            for (Path g : groups) {
+                if (!Files.isDirectory(g, LinkOption.NOFOLLOW_LINKS)) continue;
+                deleteGuestRegularFile(g, "Library", "Caches", "com.apple.MobileGestalt.plist");
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "cannot scan SystemGroup for MobileGestalt cache", e);
+        }
+    }
+
+    private static Path walkRealDirs(Path base, String... dirs) {
+        if (!Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) return null;
+        Path cur = base;
+        for (String d : dirs) {
+            cur = cur.resolve(d);
+            if (!Files.isDirectory(cur, LinkOption.NOFOLLOW_LINKS)) return null;
+        }
+        return cur;
+    }
+
+    private static void deleteGuestRegularFile(Path base, String... components) {
+        if (components.length == 0 || !Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) return;
+        Path cur = base;
+        for (int i = 0; i < components.length - 1; i++) {
+            cur = cur.resolve(components[i]);
+            if (!Files.isDirectory(cur, LinkOption.NOFOLLOW_LINKS)) return;
+        }
+        Path target = cur.resolve(components[components.length - 1]);
+        if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Files.deleteIfExists(target);
+            } catch (IOException e) {
+                Log.w(TAG, "cannot remove MobileGestalt cache " + target, e);
+            }
+        }
+    }
+
     /**
      * Settings' "Shut down all instances": ends every running iDroid process, including
      * guests left by an earlier boot, the GPU host and its helpers, and stops the background
@@ -601,7 +789,7 @@ final class Kernel {
             }
             ++mine;
             try {
-                String exe = Os.readlink("/proc/" + pid + "/exe");
+                String exe = exePath(Os.readlink("/proc/" + pid + "/exe"));
                 if (exe.endsWith("/libikernel.so")) {
                     android.os.Process.killProcess(pid);
                 } else if (exe.endsWith("/" + Gpu.HOST)) {
@@ -639,6 +827,12 @@ final class Kernel {
             }
             if (new File("/proc/" + pid).exists()) android.os.Process.killProcess(pid);
         }
+    }
+
+    /** Strips Linux's unlinked-binary suffix so upgraded-APK orphans still match by basename. */
+    private static String exePath(String path) {
+        final String suffix = " (deleted)";
+        return path.endsWith(suffix) ? path.substring(0, path.length() - suffix.length()) : path;
     }
 
     /**

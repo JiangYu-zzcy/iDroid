@@ -89,6 +89,7 @@ final class MacControls extends FrameLayout {
     private final java.util.BitSet pressedKeys = new java.util.BitSet();
     private boolean hideOverlay, hardwareKeyboard;
     private Runnable onExternalToggle;
+    private Runnable onBarChange;
     private final Runnable autoCloseBar = () -> {
         if (barOpen && !keyboardOpen) setBarOpen(false);
     };
@@ -299,26 +300,35 @@ final class MacControls extends FrameLayout {
         return keyboardOpen;
     }
 
+    void setOnBarChange(Runnable listener) {
+        onBarChange = listener;
+    }
+
     void setBarOpen(boolean open) {
         removeCallbacks(autoCloseBar);
         if (!open) {
             closeBar();
             return;
         }
+        boolean wasOpen = isBarOpen();
         barOpen = true;
         keyBar.setVisibility(VISIBLE);
         updateOverlayVisibility();
+        if (!wasOpen && onBarChange != null) onBarChange.run();
     }
 
     void closeBar() {
         removeCallbacks(autoCloseBar);
         if (keyboardOpen) {
             setKeyboardOpen(false);
+            return;
         }
+        boolean wasOpen = isBarOpen();
         barOpen = false;
         keyBar.setVisibility(GONE);
         releaseLatchedModifiers();
         updateOverlayVisibility();
+        if (wasOpen && onBarChange != null) onBarChange.run();
     }
 
     void setKeyboardOpen(boolean open) {
@@ -337,6 +347,7 @@ final class MacControls extends FrameLayout {
             if (imm != null) imm.hideSoftInputFromWindow(inputSink.getWindowToken(), 0);
             inputSink.clearFocus();
         }
+        if (onBarChange != null) onBarChange.run();
     }
 
     /** Android may deliver the matching key-up to a different window after focus moves. */

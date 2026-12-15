@@ -7,8 +7,8 @@
 #   - DCO sign-off (Signed-off-by:) on every commit in the PR, including merge commits;
 #   - SPDX-License-Identifier headers and license zones on newly added source/script/app XML files
 #     and newly added source files inside added or modified gpu/patches/**/*.patch files;
-#   - consecutive 0001..00NN numbering (no gaps or duplicates) and Upstream-Status: trailers across
-#     every series under gpu/patches/.
+#   - series manifest integrity, unnumbered <slug>.patch filenames, and Upstream-Status: trailers
+#     across every series under gpu/patches/.
 name: PR hygiene
 
 on:

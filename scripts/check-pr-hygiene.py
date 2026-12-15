@@ -9,14 +9,13 @@ Checks:
   2. SPDX-License-Identifier header (and license zone) on newly added source,
      script, and app/res XML files in BASE...HEAD, plus newly added source files
      inside added or modified gpu/patches/**/*.patch files.
-  3. gpu/patches/<series>/*.patch numbering (strictly consecutive 0001..00NN,
-     no gaps or duplicates) and Upstream-Status: trailers across the tree.
+  3. gpu/patches/<series>/ series manifest integrity, unnumbered <slug>.patch
+     filenames, and Upstream-Status: trailers across the tree.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 import re
@@ -34,8 +33,8 @@ SPDX_LINE_RE = re.compile(
     r"SPDX-License-Identifier:\s*(.+?)\s*(?:\*/|-->)?\s*$"
 )
 
-# gpu/patches/<series>/NNNN-subject.patch
-PATCH_NAME_RE = re.compile(r"^(\d{4})-(.+)\.patch$")
+# Legacy numbered patch filename (replaced by unnumbered <slug>.patch + series manifest).
+LEGACY_PATCH_PREFIX_RE = re.compile(r"^\d{4}-.*\.patch$")
 
 # gpu/README.md: Pending, Submitted <url>, or Inappropriate [why] in the final trailer block.
 TRAILER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:\s+\S.*$")
@@ -456,7 +455,7 @@ def check_diff_spdx(
             and entry.path.startswith("gpu/patches/")
             and entry.path.endswith(".patch")
         ):
-            # Pure renumbering (R100) does not change the patch content at all.
+            # Pure rename (R100) does not change the patch content at all.
             if entry.status == "R100":
                 continue
 
@@ -478,7 +477,7 @@ def check_diff_spdx(
             for inner_path, added_lines in parse_patch_new_files(patch_text):
                 if not is_inner_patch_source(inner_path):
                     continue
-                # Skip untouched legacy inner new files on modified/renumbered patches.
+                # Skip untouched legacy inner new files on modified/renamed patches.
                 if inner_path in base_inner and base_inner[inner_path] == added_lines:
                     continue
                 err = check_spdx_lines(
@@ -502,23 +501,134 @@ def check_gpu_patches_tree(patches_dir: Path) -> tuple[int, int, list[str]]:
     total_patches = 0
 
     for sub in sorted(p for p in patches_dir.iterdir() if p.is_dir()):
+        series_file = sub / "series"
         patch_files = sorted(sub.glob("*.patch"))
-        if not patch_files:
+        has_series = series_file.exists() or series_file.is_symlink()
+        if not patch_files and not has_series:
             continue
+
         series_count += 1
         total_patches += len(patch_files)
         rel_series = f"gpu/patches/{sub.name}"
-        by_num: dict[int, list[Path]] = defaultdict(list)
+        legacy_reported: set[str] = set()
+        symlink_reported: set[str] = set()
+
+        if not has_series:
+            errors.append(
+                f"{rel_series}/: missing series manifest "
+                "(run scripts/gpu-sources.sh save to generate unnumbered patches and series)"
+            )
+        elif series_file.is_symlink() or not series_file.is_file():
+            errors.append(f"{rel_series}/series: must be a regular file")
+        else:
+            seen: set[str] = set()
+            seen_lower: dict[str, str] = {}
+            listed: list[str] = []
+            series_parse_error = False
+            try:
+                raw_text = series_file.read_bytes().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                errors.append(f"{rel_series}/series: invalid UTF-8 ({exc})")
+                raw_text = None
+                series_parse_error = True
+
+            if raw_text is not None:
+                for lineno, raw_line in enumerate(raw_text.split("\n"), start=1):
+                    if raw_line.endswith("\r"):
+                        raw_line = raw_line[:-1]
+                    if "\r" in raw_line:
+                        errors.append(
+                            f"{rel_series}/series:{lineno}: invalid line {raw_line!r} "
+                            "(contains bare carriage return)"
+                        )
+                        series_parse_error = True
+                        continue
+                    entry = raw_line.strip(" \t")
+                    if not entry or entry.startswith("#"):
+                        continue
+                    if "/" in entry or "\\" in entry:
+                        errors.append(
+                            f"{rel_series}/series:{lineno}: invalid patch entry '{entry}' "
+                            f"(must be a plain filename in {rel_series}/ without path separators)"
+                        )
+                        series_parse_error = True
+                        continue
+                    if (
+                        entry.startswith(".")
+                        or entry.startswith("-")
+                        or any(ch.isspace() or ord(ch) < 32 for ch in entry)
+                        or not entry.endswith(".patch")
+                        or entry == ".patch"
+                    ):
+                        errors.append(
+                            f"{rel_series}/series:{lineno}: invalid patch entry '{entry}' "
+                            "(expected unnumbered <slug>.patch filename)"
+                        )
+                        series_parse_error = True
+                        continue
+                    if LEGACY_PATCH_PREFIX_RE.match(entry):
+                        errors.append(
+                            f"{rel_series}/series:{lineno}: legacy numbered patch filename '{entry}' "
+                            "is not allowed (run scripts/gpu-sources.sh save for unnumbered filenames + series)"
+                        )
+                        legacy_reported.add(entry)
+                    if entry in seen:
+                        errors.append(
+                            f"{rel_series}/series:{lineno}: duplicate entry '{entry}' "
+                            "(run scripts/gpu-sources.sh save)"
+                        )
+                        continue
+                    lower = entry.lower()
+                    if lower in seen_lower:
+                        errors.append(
+                            f"{rel_series}/series:{lineno}: case-colliding entry '{entry}' "
+                            f"conflicts with '{seen_lower[lower]}' on case-insensitive filesystems "
+                            "(run scripts/gpu-sources.sh save)"
+                        )
+                        seen.add(entry)
+                        continue
+                    seen.add(entry)
+                    seen_lower[lower] = entry
+                    listed.append(entry)
+                    target = sub / entry
+                    if target.is_symlink():
+                        errors.append(
+                            f"{rel_series}/series:{lineno}: patch '{entry}' must not be a symlink"
+                        )
+                        symlink_reported.add(entry)
+                    elif not target.is_file():
+                        errors.append(
+                            f"{rel_series}/series:{lineno}: listed patch '{entry}' does not exist on disk"
+                        )
+
+                if not listed and not patch_files and not series_parse_error:
+                    errors.append(
+                        f"{rel_series}/series: empty series manifest "
+                        "(remove series or run scripts/gpu-sources.sh save)"
+                    )
+
+                for pf in patch_files:
+                    if pf.name not in seen:
+                        errors.append(
+                            f"{rel_series}/{pf.name}: orphan .patch file not listed in "
+                            f"{rel_series}/series (add to series or run scripts/gpu-sources.sh save)"
+                        )
 
         for pf in patch_files:
             rel_patch = f"{rel_series}/{pf.name}"
-            match = PATCH_NAME_RE.match(pf.name)
-            if not match or int(match.group(1)) == 0:
+            if pf.is_symlink():
+                if pf.name not in symlink_reported:
+                    errors.append(f"{rel_patch}: must not be a symlink")
+                continue
+            if not pf.is_file():
+                errors.append(f"{rel_patch}: must be a regular file")
+                continue
+
+            if LEGACY_PATCH_PREFIX_RE.match(pf.name) and pf.name not in legacy_reported:
                 errors.append(
-                    f"{rel_patch}: invalid patch filename (expected NNNN-subject.patch starting at 0001)"
+                    f"{rel_patch}: legacy numbered patch filename is not allowed "
+                    "(run scripts/gpu-sources.sh save for unnumbered filenames + series)"
                 )
-            else:
-                by_num[int(match.group(1))].append(pf)
 
             text = pf.read_text(encoding="utf-8", errors="replace")
             header, _ = split_patch_header_and_diff(text)
@@ -542,33 +652,6 @@ def check_gpu_patches_tree(patches_dir: Path) -> tuple[int, int, list[str]]:
                             f"{rel_patch}: invalid Upstream-Status '{val}' "
                             "(expected Pending, Submitted <url>, or Inappropriate [why])"
                         )
-
-        for num, files in sorted(by_num.items()):
-            if len(files) > 1:
-                names = ", ".join(f.name for f in files)
-                errors.append(
-                    f"{rel_series}/: duplicate patch number {num:04d}: {names} "
-                    "(run scripts/gpu-sources.sh save to renumber)"
-                )
-
-        expected_nums = set(range(1, len(patch_files) + 1))
-        actual_nums = set(by_num.keys())
-        missing = sorted(expected_nums - actual_nums)
-        unexpected = sorted(actual_nums - expected_nums)
-        if missing or unexpected:
-            detail_parts = []
-            if missing:
-                detail_parts.append(
-                    "missing " + ", ".join(f"{n:04d}" for n in missing)
-                )
-            if unexpected:
-                detail_parts.append(
-                    "unexpected " + ", ".join(f"{n:04d}" for n in unexpected)
-                )
-            errors.append(
-                f"{rel_series}/: patch numbering is not consecutive 0001..{len(patch_files):04d} "
-                f"({'; '.join(detail_parts)}; run scripts/gpu-sources.sh save to renumber)"
-            )
 
     return series_count, total_patches, errors
 
@@ -606,7 +689,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--patches-only",
         action="store_true",
-        help="only run gpu/patches/ numbering and Upstream-Status checks",
+        help="only run gpu/patches/ series manifest and Upstream-Status checks",
     )
     parser.add_argument(
         "--skip-patches",

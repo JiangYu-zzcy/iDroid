@@ -59,7 +59,7 @@ class PrHygieneTest(unittest.TestCase):
             "// legacy file without spdx\nint legacy() { return 0; }\n",
         )
         self.write(
-            "gpu/patches/reims-vgpu/0001-legacy.patch",
+            "gpu/patches/reims-vgpu/legacy.patch",
             make_patch(
                 "legacy patch",
                 diff_body=(
@@ -73,6 +73,7 @@ class PrHygieneTest(unittest.TestCase):
                 ),
             ),
         )
+        self.write("gpu/patches/reims-vgpu/series", "legacy.patch\n")
         self.write("gpu/patches/reims-vgpu/prepare.sh", "#!/bin/bash\n")
         self.commit("initial base commit", signoff=True)
         self.base = self.git("rev-parse", "HEAD").strip()
@@ -307,9 +308,10 @@ class PrHygieneTest(unittest.TestCase):
             "+int ok = 1;\n"
         )
         self.write(
-            "gpu/patches/reims-vgpu/0002-add-good.patch",
+            "gpu/patches/reims-vgpu/add-good.patch",
             make_patch("add good file", diff_body=good_diff),
         )
+        self.write("gpu/patches/reims-vgpu/series", "legacy.patch\nadd-good.patch\n")
         mesa_diff = (
             "diff --git a/src/util/new_helper.c b/src/util/new_helper.c\n"
             "new file mode 100644\n"
@@ -321,9 +323,10 @@ class PrHygieneTest(unittest.TestCase):
             "+int ok = 1;\n"
         )
         self.write(
-            "gpu/patches/mesa/0001-add-mesa-helper.patch",
+            "gpu/patches/mesa/add-mesa-helper.patch",
             make_patch("add mesa helper", diff_body=mesa_diff),
         )
+        self.write("gpu/patches/mesa/series", "add-mesa-helper.patch\n")
         self.commit("add compliant patches", signoff=True)
         self.assert_ok("--base", self.base)
 
@@ -339,14 +342,15 @@ class PrHygieneTest(unittest.TestCase):
             "+pub fn leak() {}\n"
         )
         self.write(
-            "gpu/patches/metal2vulkan/0001-leak.patch",
+            "gpu/patches/metal2vulkan/leak.patch",
             make_patch("leak without spdx", diff_body=bad_diff),
         )
+        self.write("gpu/patches/metal2vulkan/series", "leak.patch\n")
         self.commit("add patch with inner leak", signoff=True)
         out = self.assert_fails(
             "--base",
             self.base,
-            contains="gpu/patches/metal2vulkan/0001-leak.patch (new file crates/metal2vulkan-runtime/src/leak.rs)",
+            contains="gpu/patches/metal2vulkan/leak.patch (new file crates/metal2vulkan-runtime/src/leak.rs)",
         )
         self.assertIn("missing SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later", out)
 
@@ -362,9 +366,10 @@ class PrHygieneTest(unittest.TestCase):
             "+int bad = 1;\n"
         )
         self.write(
-            "gpu/patches/reims-vgpu/0002-wrong-lic.patch",
+            "gpu/patches/reims-vgpu/wrong-lic.patch",
             make_patch("wrong license", diff_body=wrong_diff),
         )
+        self.write("gpu/patches/reims-vgpu/series", "legacy.patch\nwrong-lic.patch\n")
         self.commit("wrong license in patch", signoff=True)
         self.assert_fails(
             "--base",
@@ -384,9 +389,10 @@ class PrHygieneTest(unittest.TestCase):
             "+int bad = 1;\n"
         )
         self.write(
-            "gpu/patches/mesa/0001-bad-mesa-license.patch",
+            "gpu/patches/mesa/bad-mesa-license.patch",
             make_patch("bad mesa license", diff_body=wrong_mesa_diff),
         )
+        self.write("gpu/patches/mesa/series", "bad-mesa-license.patch\n")
         self.commit("wrong dual license in mesa patch", signoff=True)
         out = self.assert_fails(
             "--base",
@@ -395,28 +401,145 @@ class PrHygieneTest(unittest.TestCase):
         )
         self.assertIn("expected MIT", out)
 
-    # --- gpu/patches/ numbering & Upstream-Status tests ---
+    # --- gpu/patches/ series manifest & Upstream-Status tests ---
 
-    def test_gpu_patches_numbering_gap_fails(self):
-        self.write("gpu/patches/reims-vgpu/0003-gap.patch", make_patch("gap"))
-        out = self.assert_fails("--patches-only", contains="not consecutive 0001..0002")
-        self.assertIn("missing 0002", out)
-        self.assertIn("unexpected 0003", out)
+    def test_gpu_patches_valid_series_with_comments_and_blanks(self):
+        self.write("gpu/patches/reims-vgpu/second.patch", make_patch("second"))
+        self.write(
+            "gpu/patches/reims-vgpu/series",
+            "# Ordered patch series\n\nlegacy.patch\n  # indented comment\nsecond.patch\n\n",
+        )
+        out = self.assert_ok("--patches-only")
+        self.assertIn("gpu/patches: ok (1 series, 2 patch(es))", out)
 
-    def test_gpu_patches_duplicate_prefix_fails(self):
-        self.write("gpu/patches/reims-vgpu/0001-dup.patch", make_patch("dup"))
-        out = self.assert_fails("--patches-only", contains="duplicate patch number 0001")
-        self.assertIn("0001-dup.patch", out)
+    def test_gpu_patches_missing_series_fails(self):
+        (self.repo / "gpu/patches/reims-vgpu/series").unlink()
+        out = self.assert_fails("--patches-only", contains="missing series manifest")
+        self.assertIn("scripts/gpu-sources.sh save", out)
 
-    def test_gpu_patches_invalid_filename_fails(self):
-        self.write("gpu/patches/reims-vgpu/0000-zero.patch", make_patch("zero"))
-        self.assert_fails("--patches-only", contains="invalid patch filename")
+    def test_gpu_patches_missing_listed_patch_fails(self):
+        self.write(
+            "gpu/patches/reims-vgpu/series",
+            "legacy.patch\ndoes-not-exist.patch\n",
+        )
+        self.assert_fails(
+            "--patches-only",
+            contains="listed patch 'does-not-exist.patch' does not exist on disk",
+        )
+
+        # Even when a series directory has ONLY a series file and zero .patch files on disk.
+        self.write("gpu/patches/mesa/series", "ghost.patch\n")
+        self.assert_fails(
+            "--patches-only",
+            contains="gpu/patches/mesa/series:1: listed patch 'ghost.patch' does not exist on disk",
+        )
+
+    def test_gpu_patches_orphan_patch_fails(self):
+        self.write("gpu/patches/reims-vgpu/orphan.patch", make_patch("orphan"))
+        out = self.assert_fails(
+            "--patches-only",
+            contains="gpu/patches/reims-vgpu/orphan.patch: orphan .patch file not listed in gpu/patches/reims-vgpu/series",
+        )
+        self.assertIn("scripts/gpu-sources.sh save", out)
+
+    def test_gpu_patches_duplicate_series_entry_fails(self):
+        self.write(
+            "gpu/patches/reims-vgpu/series",
+            "legacy.patch\nlegacy.patch\n",
+        )
+        self.assert_fails(
+            "--patches-only",
+            contains="gpu/patches/reims-vgpu/series:2: duplicate entry 'legacy.patch'",
+        )
+
+    def test_gpu_patches_invalid_series_entries_fail(self):
+        bad_entries = [
+            ("../escape.patch", "without path separators"),
+            ("sub/nested.patch", "without path separators"),
+            ("sub\\nested.patch", "without path separators"),
+            ("not-a-patch.txt", "expected unnumbered <slug>.patch"),
+            (".patch", "expected unnumbered <slug>.patch"),
+            (".hidden.patch", "expected unnumbered <slug>.patch"),
+            ("-leading-dash.patch", "expected unnumbered <slug>.patch"),
+            ("legacy.patch -p1", "expected unnumbered <slug>.patch"),
+            ("legacy.patch\u00a0", "expected unnumbered <slug>.patch"),
+            ("a.patch\x0bb.patch", "expected unnumbered <slug>.patch"),
+            ("a.patch\x0cb.patch", "expected unnumbered <slug>.patch"),
+            ("a.patch\u2028b.patch", "expected unnumbered <slug>.patch"),
+        ]
+        for entry, expected_err in bad_entries:
+            with self.subTest(entry=entry):
+                self.write(
+                    "gpu/patches/reims-vgpu/series",
+                    f"legacy.patch\n{entry}\n",
+                )
+                self.assert_fails("--patches-only", contains=expected_err)
+
+    def test_gpu_patches_series_bare_cr_case_collision_and_bad_utf8_fail(self):
+        # Bare CR must fail (not silently split as line separator).
+        self.write("gpu/patches/reims-vgpu/second.patch", make_patch("second"))
+        (self.repo / "gpu/patches/reims-vgpu/series").write_bytes(
+            b"legacy.patch\rsecond.patch\n"
+        )
+        self.assert_fails("--patches-only", contains="contains bare carriage return")
+
+        # Bare CR inside comment line must also fail.
+        (self.repo / "gpu/patches/reims-vgpu/series").write_bytes(
+            b"# comment\rlegacy.patch\nsecond.patch\n"
+        )
+        self.assert_fails("--patches-only", contains="contains bare carriage return")
+
+        # Case-colliding entries must fail (cross-OS macOS/Linux safety).
+        (self.repo / "gpu/patches/reims-vgpu/series").write_bytes(
+            b"legacy.patch\nLegacy.patch\nsecond.patch\n"
+        )
+        self.assert_fails("--patches-only", contains="case-colliding entry 'Legacy.patch'")
+
+        # Invalid UTF-8 bytes must fail cleanly.
+        (self.repo / "gpu/patches/reims-vgpu/series").write_bytes(b"\xff\xfe.patch\n")
+        self.assert_fails("--patches-only", contains="invalid UTF-8")
+
+        # Valid CRLF still accepted cleanly.
+        (self.repo / "gpu/patches/reims-vgpu/series").write_bytes(
+            b"legacy.patch\r\nsecond.patch\r\n"
+        )
+        self.assert_ok("--patches-only")
+
+    def test_gpu_patches_legacy_numbered_prefix_rejected(self):
+        self.write("gpu/patches/reims-vgpu/0001-legacy.patch", make_patch("legacy numbered"))
+        self.write(
+            "gpu/patches/reims-vgpu/series",
+            "legacy.patch\n0001-legacy.patch\n",
+        )
+        out = self.assert_fails(
+            "--patches-only",
+            contains="legacy numbered patch filename '0001-legacy.patch' is not allowed",
+        )
+        self.assertIn("scripts/gpu-sources.sh save", out)
+
+        # Also rejected when sitting on disk without being in series.
+        self.write("gpu/patches/reims-vgpu/series", "legacy.patch\n")
+        out = self.assert_fails(
+            "--patches-only",
+            contains="gpu/patches/reims-vgpu/0001-legacy.patch: legacy numbered patch filename is not allowed",
+        )
+        self.assertIn("orphan .patch file", out)
+
+    def test_gpu_patches_empty_series_fails(self):
+        self.write("gpu/patches/mesa/series", "# only a comment\n\n")
+        self.assert_fails("--patches-only", contains="empty series manifest")
+
+    def test_gpu_patches_symlink_rejected(self):
+        (self.repo / "gpu/patches/reims-vgpu/link.patch").symlink_to("legacy.patch")
+        self.write("gpu/patches/reims-vgpu/series", "legacy.patch\nlink.patch\n")
+        self.assert_fails("--patches-only", contains="must not be a symlink")
 
     def test_gpu_patches_missing_or_invalid_upstream_status_fails(self):
         self.write(
-            "gpu/patches/reims-vgpu/0002-no-us.patch",
+            "gpu/patches/reims-vgpu/no-us.patch",
             make_patch("no upstream status", upstream_status=None),
         )
+        self.write("gpu/patches/reims-vgpu/series", "legacy.patch\nno-us.patch\n")
         self.assert_fails("--patches-only", contains="missing Upstream-Status: trailer")
 
         invalid_values = [
@@ -439,7 +562,7 @@ class PrHygieneTest(unittest.TestCase):
         for bad_val in invalid_values:
             with self.subTest(upstream_status=bad_val):
                 self.write(
-                    "gpu/patches/reims-vgpu/0002-no-us.patch",
+                    "gpu/patches/reims-vgpu/no-us.patch",
                     make_patch("bad upstream status", upstream_status=bad_val),
                 )
                 self.assert_fails(
@@ -449,7 +572,7 @@ class PrHygieneTest(unittest.TestCase):
 
         # Upstream-Status only inside diff body (after ---) must not count.
         self.write(
-            "gpu/patches/reims-vgpu/0002-no-us.patch",
+            "gpu/patches/reims-vgpu/no-us.patch",
             make_patch(
                 "in diff only",
                 upstream_status=None,
@@ -541,25 +664,25 @@ class PrHygieneTest(unittest.TestCase):
         ]
         for idx, patch_text in enumerate(body_only_cases):
             with self.subTest(body_case=idx):
-                self.write("gpu/patches/reims-vgpu/0002-no-us.patch", patch_text)
+                self.write("gpu/patches/reims-vgpu/no-us.patch", patch_text)
                 self.assert_fails("--patches-only", contains="missing Upstream-Status: trailer")
 
     def test_gpu_patches_valid_upstream_statuses(self):
         self.write(
-            "gpu/patches/metal2vulkan/0001-pending.patch",
+            "gpu/patches/metal2vulkan/pending.patch",
             make_patch("pending", upstream_status="Pending"),
         )
         self.write(
-            "gpu/patches/metal2vulkan/0002-submitted.patch",
+            "gpu/patches/metal2vulkan/submitted.patch",
             make_patch("submitted", upstream_status="Submitted https://example.com/pr/1"),
         )
         self.write(
-            "gpu/patches/metal2vulkan/0003-inappropriate.patch",
+            "gpu/patches/metal2vulkan/inappropriate.patch",
             make_patch("inappropriate", upstream_status="Inappropriate [iDroid specific]"),
         )
         # Multi-group trailer paragraphs (blank lines between trailer groups) and attribution line.
         self.write(
-            "gpu/patches/metal2vulkan/0004-split-trailers.patch",
+            "gpu/patches/metal2vulkan/split-trailers.patch",
             (
                 "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\n"
                 "From: Test Author <test@example.com>\n"
@@ -581,7 +704,7 @@ class PrHygieneTest(unittest.TestCase):
             ),
         )
         self.write(
-            "gpu/patches/metal2vulkan/0005-attribution-before-trailers.patch",
+            "gpu/patches/metal2vulkan/attribution-before-trailers.patch",
             (
                 "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\n"
                 "From: Test Author <test@example.com>\n"
@@ -602,23 +725,70 @@ class PrHygieneTest(unittest.TestCase):
                 "+y\n"
             ),
         )
+        self.write(
+            "gpu/patches/metal2vulkan/series",
+            (
+                "pending.patch\n"
+                "submitted.patch\n"
+                "inappropriate.patch\n"
+                "split-trailers.patch\n"
+                "attribution-before-trailers.patch\n"
+            ),
+        )
         out = self.assert_ok("--patches-only")
         self.assertIn("gpu/patches: ok (2 series, 6 patch(es))", out)
 
     # --- Regression tests for edge cases ---
 
-    def test_renumbering_and_unrelated_edit_to_legacy_patch_do_not_false_positive(self):
-        # Pure R100 renumbering of legacy 0001-legacy.patch -> 0002-legacy.patch
+    def test_migration_r100_rename_legacy_numbered_patch_passes(self):
+        # Simulate pre-migration base with legacy 0004-Android-*.patch adding an inner file
+        # without SPDX, then migrating via git mv (R100) + series manifest.
+        self.write(
+            "gpu/patches/reims-vgpu/0004-Android-the-display-s-window.patch",
+            make_patch(
+                "Android: the display's window",
+                diff_body=(
+                    "diff --git a/crates/reims-vgpu/src/android_window.rs b/crates/reims-vgpu/src/android_window.rs\n"
+                    "new file mode 100644\n"
+                    "index 0000000..1111111\n"
+                    "--- /dev/null\n"
+                    "+++ b/crates/reims-vgpu/src/android_window.rs\n"
+                    "@@ -0,0 +1 @@\n"
+                    "+// legacy inner file without spdx\n"
+                ),
+            ),
+        )
+        (self.repo / "gpu/patches/reims-vgpu/series").unlink()
+        pre_migration = self.commit("pre-migration legacy numbered patch", signoff=True)
+
         self.git(
             "mv",
-            "gpu/patches/reims-vgpu/0001-legacy.patch",
-            "gpu/patches/reims-vgpu/0002-legacy.patch",
+            "gpu/patches/reims-vgpu/0004-Android-the-display-s-window.patch",
+            "gpu/patches/reims-vgpu/Android-the-display-s-window.patch",
         )
         self.write(
-            "gpu/patches/reims-vgpu/0001-earlier.patch",
+            "gpu/patches/reims-vgpu/series",
+            "legacy.patch\nAndroid-the-display-s-window.patch\n",
+        )
+        self.commit("migrate legacy patch to unnumbered + series", signoff=True)
+        self.assert_ok("--base", pre_migration, "--head", "HEAD")
+
+    def test_rename_and_unrelated_edit_to_legacy_patch_do_not_false_positive(self):
+        # Pure R100 rename of legacy.patch -> legacy-renamed.patch
+        self.git(
+            "mv",
+            "gpu/patches/reims-vgpu/legacy.patch",
+            "gpu/patches/reims-vgpu/legacy-renamed.patch",
+        )
+        self.write(
+            "gpu/patches/reims-vgpu/earlier.patch",
             make_patch("earlier patch"),
         )
-        self.commit("insert earlier patch and renumber legacy", signoff=True)
+        self.write(
+            "gpu/patches/reims-vgpu/series",
+            "earlier.patch\nlegacy-renamed.patch\n",
+        )
+        self.commit("insert earlier patch and rename legacy", signoff=True)
         self.assert_ok("--base", self.base)
 
         # Unrelated modification (M) to the legacy patch leaving legacy src/old_new.rs untouched.
@@ -639,7 +809,7 @@ class PrHygieneTest(unittest.TestCase):
             "+fn b() {}\n"
         )
         self.write(
-            "gpu/patches/reims-vgpu/0002-legacy.patch",
+            "gpu/patches/reims-vgpu/legacy-renamed.patch",
             make_patch("legacy patch with unrelated hunk", diff_body=extra_hunk),
         )
         self.commit("touch unrelated hunk in legacy patch", signoff=True)
@@ -656,14 +826,14 @@ class PrHygieneTest(unittest.TestCase):
             "+pub fn leak() {}\n"
         )
         self.write(
-            "gpu/patches/reims-vgpu/0002-legacy.patch",
+            "gpu/patches/reims-vgpu/legacy-renamed.patch",
             make_patch("legacy patch adding new leak", diff_body=leak_hunk),
         )
         self.commit("add new inner file without spdx in legacy patch", signoff=True)
         self.assert_fails(
             "--base",
             self.base,
-            contains="0002-legacy.patch (new file src/new_leak.rs)",
+            contains="legacy-renamed.patch (new file src/new_leak.rs)",
         )
 
     def test_cli_rejects_empty_and_malformed_range_flags(self):
@@ -711,7 +881,7 @@ class PrHygieneTest(unittest.TestCase):
             "+// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later\n"
             "+pub fn ok() {}\n"
         )
-        self.write("gpu/patches/reims-vgpu/0002-dashes.patch", body_with_dashes)
+        self.write("gpu/patches/reims-vgpu/dashes.patch", body_with_dashes)
         # CRLF patch with valid Upstream-Status and valid inner SPDX.
         crlf_patch = make_patch(
             "crlf patch",
@@ -726,8 +896,12 @@ class PrHygieneTest(unittest.TestCase):
                 "+pub fn crlf() {}\n"
             ),
         ).replace("\n", "\r\n")
-        (self.repo / "gpu/patches/reims-vgpu/0003-crlf.patch").write_bytes(
+        (self.repo / "gpu/patches/reims-vgpu/crlf.patch").write_bytes(
             crlf_patch.encode("utf-8")
+        )
+        self.write(
+            "gpu/patches/reims-vgpu/series",
+            "legacy.patch\ndashes.patch\ncrlf.patch\n",
         )
         self.commit("add dashes and crlf patches", signoff=True)
         self.assert_ok("--base", self.base)
@@ -746,7 +920,7 @@ class PrHygieneTest(unittest.TestCase):
                 "+Upstream-Status: Pending\n"
             ),
         ).replace("\n", "\r\n")
-        (self.repo / "gpu/patches/reims-vgpu/0003-crlf.patch").write_bytes(
+        (self.repo / "gpu/patches/reims-vgpu/crlf.patch").write_bytes(
             bad_crlf.encode("utf-8")
         )
         self.assert_fails("--patches-only", contains="missing Upstream-Status: trailer")
