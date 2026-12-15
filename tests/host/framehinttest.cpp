@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Host test of the frame hint's timing, thread selection and fallback on service refusal.
+// Host test of the frame hint's timing, thread selection, fallback on service refusal and the
+// handover of a frame to the reporter thread that makes the service's calls.
 //   scripts/test-host.sh
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <string>
@@ -337,6 +339,91 @@ void test_workload_increase_on_idle_resume() {
         "without API 36 workload increase, idle resume still keeps boosted duration fallback");
 }
 
+// The present's thread hands its frame over and returns (report_later), and the reporter thread
+// makes the service's calls (report_next): no binder call and no scan of the threads on the
+// frame's way to the guest's next swap.
+void test_handover() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102, 103};  // a set the session can be taken for
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.report_later(6000000, 8333333);
+  check(fake.reports.empty() && fake.creates == 0 && fake.scans == 0,
+        "a handover makes no call of the hint service and no look at the threads");
+  check(hint.report_next(std::chrono::milliseconds(50)), "the reporter takes it");
+  check(fake.reports == std::vector<int64_t>({6000000}),
+        "and reports the frame the present handed over");
+  check(fake.targets == std::vector<int64_t>({6249999}), "against three quarters of its period");
+}
+
+void test_handover_takes_the_latest() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102, 103};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.report_later(9000000, 8333333);
+  hint.report_later(7000000, 16666666);
+  check(hint.report_next(std::chrono::milliseconds(50)), "the reporter takes the handovers");
+  check(fake.reports == std::vector<int64_t>({7000000}),
+        "the one it reports is the latest, the one that replaced it dropped");
+  check(fake.targets == std::vector<int64_t>({12499999}),
+        "with the target of the period reported with it");
+  check(!hint.report_next(std::chrono::milliseconds(5)), "and nothing is left to report");
+}
+
+void test_handover_drops_a_time_a_frame_cannot_be() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102, 103};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.report_later(0, 8333333);
+  hint.report_later(-1, 8333333);
+  hint.report_later(1000000000, 8333333);
+  hint.report_later(5000000, 0);
+  check(!hint.report_next(std::chrono::milliseconds(5)),
+        "a time or a period a frame cannot have is dropped, as report drops it");
+  check(fake.reports.empty() && fake.creates == 0, "and the service is not asked for a session");
+}
+
+void test_handover_prioritizes_the_presenter() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102, 103, 104, 105, 201, 202, 203};
+  fake.workers = {103, 104, 105};
+  fake.window = {201};
+  fake.frame = {202, 203};
+  fake.cap = 5;
+  fake.refuse_above = 5;
+  fake.self = 102;  // the presenter
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.report_later(6000000, 8333333);
+  fake.self = 101;  // the reporter makes the service's calls
+  hint.report_next(std::chrono::milliseconds(0));
+  check(fake.asked == std::vector<size_t>({7, 5}),
+        "the reporter is excluded from the full set and its fallback");
+  check(fake.made.size() == 2 && fake.made[1] == std::vector<int32_t>({102, 201, 202, 203, 103}),
+        "the presenter keeps first priority, followed by frame threads and a worker, not the reporter");
+}
+
+void test_latest_handover_keeps_its_presenter_under_the_hard_cap() {
+  Fake fake;
+  g = &fake;
+  for (int32_t tid = 101; tid <= 146; ++tid) fake.threads.push_back(tid);
+  FrameHint hint(seam_say, test_seams(), &fake);
+  fake.self = 145;
+  hint.report_later(9000000, 8333333);
+  fake.self = 146;
+  hint.report_later(7000000, 16666666);
+  fake.self = 101;
+  hint.report_next(std::chrono::milliseconds(0));
+  check(fake.asked == std::vector<size_t>({32}) && fake.made[0][0] == 146 &&
+            std::find(fake.made[0].begin(), fake.made[0].end(), 101) == fake.made[0].end(),
+        "the latest handover's presenter keeps priority at 32 threads and the reporter takes no slot");
+  check(fake.reports == std::vector<int64_t>({7000000}) &&
+            fake.targets == std::vector<int64_t>({12499999}),
+        "the presenter, frame time and period come from the same latest handover");
+}
+
 }  // namespace
 
 int main() {
@@ -351,6 +438,11 @@ int main() {
   test_frame_threads_prioritized();
   test_workload_increase_on_idle_resume();
   test_vgpu_threads_above_host_and_workers();
+  test_handover();
+  test_handover_takes_the_latest();
+  test_handover_drops_a_time_a_frame_cannot_be();
+  test_handover_prioritizes_the_presenter();
+  test_latest_handover_keeps_its_presenter_under_the_hard_cap();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

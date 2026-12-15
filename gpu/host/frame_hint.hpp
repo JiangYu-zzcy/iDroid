@@ -26,7 +26,7 @@
 // This is an ordinary session. Try every thread first, even on devices that advertise a
 // smaller limit for graphics pipeline sessions. Some devices refuse the full set (47 threads
 // on a OnePlus CPH2651) but accept the advertised count (5). After a refusal, try that count if
-// smaller, then halve down to one. Prefer the thread reporting the frame, then the window and
+// smaller, then halve down to one. Prefer the thread presenting the frame, then the window and
 // core translation/display threads (`reims-vgpu.wind`, `m2v-submit`, `m2v-complete`,
 // `gpu-service`, `display-link`), then frame-critical vGPU control/queue/lane/surface threads
 // (`rvg-control`, `rvg-refresh`, `rvg-ring0-*`, `rvg-queue-*`, `rvg-lane-*`, `rvg-surfaces-*`),
@@ -56,6 +56,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <vector>
 
@@ -124,11 +126,63 @@ class FrameHint {
   // `period_ns`. Nothing for a time of none, or a frame that took a second or more (a guest
   // that stood still, not a frame).
   void report(int64_t actual_ns, int64_t period_ns) {
+    report_frame(actual_ns, period_ns, seams_.self(), 0);
+  }
+
+  // A frame the window drew, for the reporter thread to hand on (report_next): the thread that
+  // draws the frame leaves it here and returns, so that no call into the hint service — a binder
+  // call to system_server, and once every two seconds this process's threads' scan — is made on
+  // the frame's way from the window's picture to the guest's next frame (the swap's events, which
+  // ikernel signals once the present returns). A handover that a later one replaces is dropped:
+  // the service needs recent frames, not every one.
+  void report_later(int64_t actual_ns, int64_t period_ns) {
+    if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
+    {
+      std::lock_guard<std::mutex> hold(later_lock_);
+      later_actual_ = actual_ns;
+      later_period_ = period_ns;
+      later_presenter_ = seams_.self();
+      later_pending_ = true;
+    }
+    later_changed_.notify_one();
+  }
+
+  // The reporter thread: reports the last handover (report), and answers whether it reported one
+  // within `timeout`. The present's own thread never calls this.
+  bool report_next(std::chrono::milliseconds timeout) {
+    int64_t actual_ns = 0, period_ns = 0;
+    int32_t presenter = 0;
+    {
+      std::unique_lock<std::mutex> hold(later_lock_);
+      later_changed_.wait_for(hold, timeout, [&] { return later_pending_; });
+      if (!later_pending_) return false;
+      actual_ns = later_actual_;
+      period_ns = later_period_;
+      presenter = later_presenter_;
+      later_pending_ = false;
+    }
+    report_frame(actual_ns, period_ns, presenter, seams_.self());
+    return true;
+  }
+
+ private:
+  static constexpr int64_t kSecondNs = 1000000000;
+  static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
+  static constexpr int64_t kIdleGapNs = 250000000;
+  static constexpr size_t kTimes = 256;  // the frames of a second the summary's median is of
+  // The most ids a session is ever handed (see the header): a vendor field of 128 bytes.
+  static constexpr size_t kMaxSessionThreads = 32;
+
+  // The service's calls may be made by the presenter itself, or by the reporter with the
+  // presenter's id from the handover. Keep that id with its sample: the otherwise idle reporter
+  // must not take the presenter's priority or a place in the session's capped thread set.
+  void report_frame(int64_t actual_ns, int64_t period_ns, int32_t presenter, int32_t reporter) {
     if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
     std::lock_guard<std::mutex> hold(lock_);
     if (!load()) return;
     const int64_t now = seams_.now();
-    if (threads_at_ < 0 || now - threads_at_ >= kThreadRefreshNs) update_threads(now);
+    if (threads_at_ < 0 || now - threads_at_ >= kThreadRefreshNs)
+      update_threads(now, presenter, reporter);
     if (!session_) return;
     const int64_t effective_target = (period_ns * 3) / 4;
     if (effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
@@ -143,14 +197,6 @@ class FrameHint {
     seams_.report(session_, reported_ns);
     note(now, actual_ns);
   }
-
- private:
-  static constexpr int64_t kSecondNs = 1000000000;
-  static constexpr int64_t kThreadRefreshNs = 2 * kSecondNs;
-  static constexpr int64_t kIdleGapNs = 250000000;
-  static constexpr size_t kTimes = 256;  // the frames of a second the summary's median is of
-  // The most ids a session is ever handed (see the header): a vendor field of 128 bytes.
-  static constexpr size_t kMaxSessionThreads = 32;
 
   // What a test leaves out: the platform's own.
   void defaults() {
@@ -238,18 +284,17 @@ class FrameHint {
     return tids;
   }
 
-  // Rank threads only on fallback: the thread reporting the frame, the window thread that
+  // Rank threads only on fallback: the thread presenting the frame, the window thread that
   // draws it, the core translation/display threads, the frame-critical vGPU threads, the host's
   // other threads, then the library's background workers. Within each group keep current members
   // ahead of new arrivals, so a new thread of a tier can replace a lower tier without displacing a
   // peer.
-  std::vector<int32_t> preferred() const {
+  std::vector<int32_t> preferred(int32_t presenter) const {
     std::vector<int32_t> held_window, fresh_window, held_frame, fresh_frame, held_vgpu,
         fresh_vgpu, held_host, fresh_host, held_library, fresh_library;
     std::vector<int32_t> chosen;
-    const int32_t self = seams_.self();
     for (int32_t tid : all_) {
-      if (tid == self) {
+      if (tid == presenter) {
         chosen.push_back(tid);
         continue;
       }
@@ -295,9 +340,11 @@ class FrameHint {
     return true;
   }
 
-  void update_threads(int64_t now) {
+  void update_threads(int64_t now, int32_t presenter, int32_t reporter) {
     threads_at_ = now;
     auto all = seams_.threads();
+    if (reporter > 0 && reporter != presenter)
+      all.erase(std::remove(all.begin(), all.end(), reporter), all.end());
     if (all.empty() || all == all_) return;
     all_ = std::move(all);
     if (session_ && all_ == tids_) return;
@@ -309,13 +356,13 @@ class FrameHint {
     size_t n = all_.size();
     std::vector<int32_t> ranked;
     if (n > kMaxSessionThreads) {
-      ranked = preferred();
+      ranked = preferred(presenter);
       n = kMaxSessionThreads;
       if (try_threads(ranked, n)) return;
     } else if (try_threads(all_, n)) return;
     const size_t first = n;  // the largest count actually handed over, for the refusal line
     if (n > 1) {
-      if (ranked.empty()) ranked = preferred();
+      if (ranked.empty()) ranked = preferred(presenter);
       const size_t cap = platform_limit();
       while (n > 1) {
         n = cap && cap < n ? cap : (n + 1) / 2;
@@ -361,4 +408,11 @@ class FrameHint {
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
   std::vector<int64_t> times_;
+  // The handovers of report_later to the reporter thread: its last one, waiting to be reported
+  // (report_next). Behind their own lock: report() takes lock_ and can scan the threads.
+  std::mutex later_lock_;
+  std::condition_variable later_changed_;
+  bool later_pending_ = false;
+  int64_t later_actual_ = 0, later_period_ = 0;
+  int32_t later_presenter_ = 0;
 };
