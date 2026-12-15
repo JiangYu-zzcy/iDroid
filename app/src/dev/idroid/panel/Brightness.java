@@ -35,6 +35,7 @@ final class Brightness implements HostBridge.Handler {
     // reapply() puts it back while the guest slider still owns the panel. Cleared when the
     // Android panel brightness prefs change so Settings can take effect again.
     private float applied = Float.NaN;
+    private float systemLevel = Float.NaN;  // the actual iOS level 0..1
 
     Brightness(Activity activity) {
         this.activity = activity;
@@ -81,13 +82,15 @@ final class Brightness implements HostBridge.Handler {
         }
         if (Math.abs(level - baseline) < 0.01f) return;
         baseline = -1;  // moved: every later level is the slider's
-        float value = Math.max(MIN, Math.min(1f, level));
+        float raw = Math.max(0f, Math.min(1f, level));
+        float value = Math.max(MIN, raw);
+        systemLevel = raw;
         applied = value;
         setWindow(value);
     }
 
     private void setWindow(float value) {
-        applySystemBrightness(value);
+        if (!Float.isNaN(systemLevel)) applySystemBrightness(systemLevel);
         activity.runOnUiThread(() -> {
             WindowManager.LayoutParams lp = activity.getWindow().getAttributes();
             if (lp.screenBrightness == value) return;
@@ -101,8 +104,7 @@ final class Brightness implements HostBridge.Handler {
         try {
             if (!Settings.System.canWrite(activity)) return;
             ContentResolver r = activity.getContentResolver();
-            Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS_MODE,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+            // Leave Android's automatic-brightness mode alone: only the value follows iOS.
             Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS,
                     Math.max(1, Math.min(255, Math.round(value * 255f))));
         } catch (RuntimeException e) {

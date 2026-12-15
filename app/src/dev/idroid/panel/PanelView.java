@@ -674,9 +674,18 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (w >= 2 * panelWidth) w = (float) Math.floor(w / panelWidth) * panelWidth;
         }
         h = w / displayAspect;
-        boolean nativeSize = pixelPerfect && frameWidth > 0 && frameHeight > 0
+        // The experimental Dynamic Island panel is an iPhone 14 Pro's (1179x2556), while
+        // tall Android screens are a little longer in aspect. Fill the whole view instead of
+        // leaving thin black bars around the panel.
+        boolean islandFill = phoneDisplayPrefs != null
+                && phoneDisplayPrefs.getBoolean(PhoneDisplay.ISLAND, false)
+                && !watch && !mac && zoomButton == null;
+        boolean nativeSize = !islandFill && pixelPerfect && frameWidth > 0 && frameHeight > 0
                 && frameWidth <= width && frameHeight <= height;
-        if (nativeSize) {
+        if (islandFill) {
+            w = width;
+            h = height;
+        } else if (nativeSize) {
             w = frameWidth;
             h = frameHeight;
         } else if (!watch && !mac && zoomButton == null && Math.abs(width / displayAspect - height) <= width / 320f) {

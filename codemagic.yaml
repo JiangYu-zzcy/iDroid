@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Codemagic macOS workflow: build the guest/iOS binaries with Xcode 27.2 (iOS 27.2 SDK),
+# including guest/hostd. The full APK is assembled by GitHub Actions' Linux job + this
+# workflow's iOS output; this workflow is the macOS build path/backup.
+workflows:
+  ios-parts:
+    name: iDroid iOS parts
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: 27.2
+    scripts:
+      - name: Build guest binaries
+        script: |
+          set -e
+          scripts/build-camera.sh
+          scripts/build-audio.sh
+          scripts/build-installer.sh
+          scripts/build-dns.sh
+          scripts/build-location.sh
+          scripts/build-hostd.sh
+      - name: Pack
+        script: |
+          set -e
+          mkdir -p build/ios
+          tar -cf build/ios/ios.tar -C build camera guest-audio guest-audio-mac guest-installer guest-dns guest-location guest-hostd
+          ls -l build/ios
+    artifacts:
+      - build/ios/ios.tar
+      - build/guest-hostd/**
+      - build/camera/**
+      - build/guest-dns/**
+      - build/guest-audio/**
+      - build/guest-installer/**
+      - build/guest-location/**

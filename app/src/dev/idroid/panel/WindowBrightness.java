@@ -31,8 +31,7 @@ final class WindowBrightness {
             try {
                 if (Settings.System.canWrite(w.getContext())) {
                     ContentResolver r = w.getContext().getContentResolver();
-                    Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS_MODE,
-                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                    // Do not turn off automatic brightness.
                     Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS,
                             Math.max(1, Math.min(255, Math.round(value * 255f / 100f))));
                 }
