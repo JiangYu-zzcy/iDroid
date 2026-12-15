@@ -234,9 +234,10 @@ public final class MainActivity extends Activity {
             });
             // idroid-hostd is built for iOS (GuestFiles)
             host = new HostBridge(this);
-            brightness = new Brightness(this);
+            brightness = new Brightness(this, host);
             host.on(Brightness.FILE, brightness);  // iOS's brightness slider is this screen's
             modes = new SystemModes(this, host);
+            brightness.syncFromAndroid();  // real Android brightness is the first iOS shows
             if (!android.provider.Settings.System.canWrite(this)
                     && !getSharedPreferences("panel", MODE_PRIVATE).getBoolean("brightnessWriteAsked", false)) {
                 getSharedPreferences("panel", MODE_PRIVATE).edit().putBoolean("brightnessWriteAsked", true).apply();
@@ -845,7 +846,7 @@ public final class MainActivity extends Activity {
         if (!isInPictureInPictureMode()) openCameraLink();
         haptics = HapticLink.open(this, startSound::outputLatencyMs);
         volume = new VolumeLink(new java.io.File(Kernel.home(this), "volume.sock").getPath(),
-                this::onGuestVolume, mac ? this::syncMacVolume : this::decideReturn);
+                this::onGuestVolume, mac ? this::syncMacVolume : this::syncAndroidVolume);
         linkDecided = false;  // the answer comes with this connection, before one of its records
         volume.start();
         // Android remembers each output's volume. On iOS, let volumePoll report
@@ -919,7 +920,8 @@ public final class MainActivity extends Activity {
         public void run() {
             panel.sampleFrames();
             if (bootHelp != null && resumed && !isInPictureInPictureMode()) bootHelp.update();
-            float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
+            boolean muted = audio.isStreamMute(android.media.AudioManager.STREAM_MUSIC);
+            float v = (muted ? 0 : audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)) / (float) maxVolume;
             boolean landing = android.os.SystemClock.uptimeMillis() - guestAt < 1500;
             // Not before the answer to whose volume is newer: until then the phone's step is
             // not the one iOS is to get.
@@ -950,6 +952,22 @@ public final class MainActivity extends Activity {
             camera.permissionResult(results.length != 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         else if (request == LocationLink.REQUEST && Device.current(this).ios())
             LocationLink.start(this);
+    }
+
+    /** Seeds iOS with Android's current media volume and mute state whenever the link connects. */
+    private void syncAndroidVolume() {
+        volumeAtHide = -1;  // answered here: the phone's real volume is the one iOS gets
+        boolean muted = audio.isStreamMute(android.media.AudioManager.STREAM_MUSIC);
+        int step = muted ? 0 : audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+        float v = step / (float) maxVolume;
+        sentVolume = v;
+        saveSentVolume(v);
+        // iOS's stored replay predates this seed and is not to be applied over it.
+        muteReplay = true;
+        guestVolume = v;
+        VolumeLink l = volume;
+        if (l != null) l.set(v);
+        linkDecided = true;
     }
 
     /** Seeds macOS with Android's current media volume whenever the volume link connects. */
@@ -1032,6 +1050,8 @@ public final class MainActivity extends Activity {
         int step = Math.round(v * maxVolume);
         if (step < 0) step = 0;
         if (step > maxVolume) step = maxVolume;
+        if (step > 0 && audio.isStreamMute(android.media.AudioManager.STREAM_MUSIC))
+            audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, 0);
         if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) != step)
             audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
     }

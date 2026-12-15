@@ -17,6 +17,7 @@
 #include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
 static const char kName[] = "brightness";
@@ -28,10 +29,13 @@ static const int kStable = 2;       // identical polls before a new level is pub
 @interface NSObject (IDroidBrightnessClient)
 - (id)copyPropertyForKey:(NSString*)key;
 - (id)copyPropertyForKey:(NSString*)key andDisplay:(id)display;
+- (BOOL)setProperty:(id)value forKey:(NSString*)key;
 @end
 
 typedef float (*GetCurrent)(void);
+typedef void (*SetCurrent)(float, int);
 static GetCurrent g_get;
+static SetCurrent g_set;
 static NSObject* g_client;
 static id g_display;
 static NSString* g_key;
@@ -130,7 +134,10 @@ static void look(void) {
     }
   }
   void* bbs = idhost_framework(kName, "BackBoardServices");
-  if (bbs) g_get = (GetCurrent)dlsym(bbs, "BKSDisplayBrightnessGetCurrent");
+  if (bbs) {
+    g_get = (GetCurrent)dlsym(bbs, "BKSDisplayBrightnessGetCurrent");
+    g_set = (SetCurrent)dlsym(bbs, "BKSDisplayBrightnessSet");
+  }
   if (g_get) idhost_log(kName, "BKSDisplayBrightnessGetCurrent %.3f", (double)g_get());
   if (!g_client && !g_get)
     idhost_log(kName, "no brightness source: iOS's brightness stays in iOS");
@@ -144,11 +151,35 @@ static double level(void) {
   return NAN;
 }
 
+static void apply_host(float v) {
+  look();
+  if (v < 0) v = 0;
+  if (v > 1) v = 1;
+  BOOL done = NO;
+  if (g_client && [g_client respondsToSelector:@selector(setProperty:forKey:)]) {
+    NSString* key = g_key ? g_key : @"DisplayBrightness";
+    if ([(id)g_client setProperty:@(v) forKey:key]) done = YES;
+    if (!done && g_key && ![g_key isEqualToString:@"DisplayBrightness"])
+      done = [(id)g_client setProperty:@(v) forKey:@"DisplayBrightness"];
+  }
+  if (!done && g_set) {
+    g_set(v, 1);
+    done = YES;
+  }
+  idhost_log(kName, "host set %.3f%s", v, done ? "" : " (no setter)");
+}
+
 static void start(dispatch_queue_t queue) {
   g_seq = (long long)time(NULL) * 1000;
   g_session = g_seq;
   idhost_every(queue, kPeriod, ^{
     publish(level());
+  });
+  // The app seeds Android's real brightness at launch and when it comes back from Settings.
+  idhost_watch(queue, "brightness.set", 0.25, ^(const char* text) {
+    char* end = NULL;
+    double v = strtod(text, &end);
+    if (end != text && v >= 0 && v <= 1) apply_host((float)v);
   });
 }
 

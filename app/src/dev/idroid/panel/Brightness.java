@@ -24,6 +24,7 @@ final class Brightness implements HostBridge.Handler {
     private static volatile Brightness active;
 
     private final Activity activity;
+    private final HostBridge host;
     private long seq = -1;
     // The first level seen in a showing is not applied, only a level that differs from it:
     // what the slider has moved to. Without a backlight behind the firmware, backboardd's own
@@ -37,9 +38,29 @@ final class Brightness implements HostBridge.Handler {
     private float applied = Float.NaN;
     private float systemLevel = Float.NaN;  // the actual iOS level 0..1
 
-    Brightness(Activity activity) {
+    Brightness(Activity activity, HostBridge host) {
         this.activity = activity;
+        this.host = host;
         active = this;
+    }
+
+    /**
+     * At start (and when returning from Settings) Android's real screen brightness is the one
+     * iOS should show first. The guest's own saved value is ignored until our seed has landed:
+     * without a backlight behind the firmware it is usually just 0.5.
+     */
+    void syncFromAndroid() {
+        float level = 0.5f;
+        try {
+            int raw = Settings.System.getInt(activity.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
+            level = Math.max(0f, Math.min(1f, raw / 255f));
+        } catch (Exception e) {
+            Log.w(TAG, "cannot read Android screen brightness", e);
+        }
+        if (host != null) {
+            host.write("brightness.set", String.format(java.util.Locale.US, "%.4f", level));
+            Log.d(TAG, "brightness seed from Android " + level);
+        }
     }
 
     /** Android-side brightness prefs changed: stop reapplying the last guest level. */
