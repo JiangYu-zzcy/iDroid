@@ -786,5 +786,6 @@ func jobCmd(args []string) error {
 	}
 	// The app runs this before every boot.
 	clearSetAside(*root)
-	return nil
+	// Last: a failure here must not hold the other jobs back.
+	return quarantineBrokenPosters(*root)
 }
