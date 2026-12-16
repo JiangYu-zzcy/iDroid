@@ -81,6 +81,7 @@ final class CameraLink implements Closeable {
     /** Timed retries, and hardware errors, since the last frame or resume. */
     private volatile int retries, errors;
     private static final int LIMIT = 5;
+    private static final long OPEN_TIMEOUT_MS = 5000;
     private final Runnable retry = this::recover;
     private final CameraManager.AvailabilityCallback availability = new CameraManager.AvailabilityCallback() {
         // Any camera: with no concurrent cameras, letting another one go frees ours too.
@@ -209,6 +210,21 @@ final class CameraLink implements Closeable {
                 Integer rotation = scalerRotation(info, degrees);
                 int softwareRotation = rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE
                         ? 0 : degrees;
+                handler.postDelayed(() -> {
+                    if (opened != generation || current != client || closed || paused || camera != null)
+                        return;
+                    // CameraService may never answer (in use, HAL wedged, permission revoked):
+                    // release the guest stream instead of leaving cameracaptured blocked.
+                    Log.w("iDroidCamera", "Camera open timed out");
+                    generation++;
+                    activeClient = null;
+                    boolean wasCurrent;
+                    synchronized (CameraLink.this) {
+                        wasCurrent = (current == client);
+                        if (wasCurrent) current = null;
+                    }
+                    disconnect(client.socket);
+                }, OPEN_TIMEOUT_MS);
                 manager.openCamera(id, new CameraDevice.StateCallback() {
                     @Override public void onOpened(CameraDevice device) {
                         if (opened != generation || current != client || closed || paused) {
@@ -657,7 +673,20 @@ final class CameraLink implements Closeable {
     private void lose() {
         lost = true;
         handler.removeCallbacks(retry);
-        if (retries < LIMIT) handler.postDelayed(retry, 500L << retries++);
+        if (retries < LIMIT) {
+            handler.postDelayed(retry, 500L << retries++);
+            return;
+        }
+        // Permanent failure: finish the guest's stream so it does not wait forever.
+        Client client = current;
+        synchronized (this) {
+            if (current == client) current = null;
+        }
+        if (client != null) {
+            Log.w("iDroidCamera", "Camera unavailable after retries, closing stream");
+            disconnect(client.socket);
+            handler.post(() -> releaseCameraIf(client));
+        }
     }
 
     private void recover() {
