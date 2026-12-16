@@ -8,7 +8,10 @@ import android.app.ActivityManager;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.*;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.graphics.Rect;
+import android.util.Range;
 import android.hardware.display.DisplayManager;
 import android.content.Context;
 import android.view.Display;
@@ -100,6 +103,10 @@ final class CameraLink implements Closeable {
     /** The name the guest's ultrawide lens has in the capabilities and the D27 profile. */
     static final String ULTRA_WIDE = "Back Ultra Wide Camera";
     private int copyRotation;
+    private Rect activeArray;
+    private int sensorOrientation = 90;
+    private Range<Integer> fpsRange;
+    private MeteringRectangle[] meteringRegions;
 
     CameraLink(Activity activity) throws IOException {
         this.activity = activity;
@@ -208,6 +215,10 @@ final class CameraLink implements Closeable {
                 Float zoom = client.wide || preferWide ? widestZoom(info) : null;
                 if (client.wide && zoom == null) continue;
                 Integer mount = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                sensorOrientation = mount == null ? 90 : mount;
+                activeArray = info.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+                fpsRange = preferredFpsRange(info);
+                meteringRegions = null;
                 int degrees = mount == null ? 0 : (mount + 270) % 360;
                 Integer rotation = scalerRotation(info, degrees);
                 int softwareRotation = rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE
@@ -472,20 +483,83 @@ final class CameraLink implements Closeable {
         return CaptureRequest.SCALER_ROTATE_AND_CROP_NONE;
     }
 
+    /** The highest fixed 30 fps range the camera offers: steady frame timing for the preview. */
+    private static Range<Integer> preferredFpsRange(CameraCharacteristics info) {
+        Range<Integer>[] ranges = info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        Range<Integer> best = null;
+        if (ranges != null) {
+            for (Range<Integer> r : ranges) {
+                if (r.getLower() == 30000 && r.getUpper() == 30000) return r;
+                if (r.getUpper() == 30000 && (best == null || r.getLower() > best.getLower())) best = r;
+            }
+            if (best == null)
+                for (Range<Integer> r : ranges)
+                    if (r.getUpper() <= 30000 && (best == null || r.getUpper() > best.getUpper())) best = r;
+        }
+        return best;
+    }
+
     private CaptureRequest.Builder builder(int template) throws CameraAccessException {
         CaptureRequest.Builder builder = camera.createCaptureRequest(template);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cameraRotation != null)
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoomRatio != null)
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio);
-        // Explicit 3A: the template's default AF mode is not to be relied on (some HALs
-        // leave AF off or idle), and continuous AF keeps the preview in focus.
+        // Explicit 3A: the template's default AF mode is not to be relied on. Continuous
+        // video AF scans smoothly without the still-photo flash/hunting behaviour; a fixed
+        // 30 fps range keeps frame spacing steady instead of dropping to 15-24 fps.
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
-        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
         builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-        builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+        builder.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
+        if (fpsRange != null) builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+        MeteringRectangle[] regions = meteringRegions;
+        if (regions != null) {
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, regions);
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions);
+        }
         return builder;
+    }
+
+    /** Tap in panel-normalized coordinates (0..1): move AF/AE to that point on the sensor. */
+    void tapFocus(final float u, final float v) {
+        handler.post(() -> handleTapFocus(u, v));
+    }
+
+    private void handleTapFocus(float u, float v) {
+        if (closed || paused || current == null || session == null || reader == null || camera == null) return;
+        Rect array = activeArray;
+        if (array == null || array.width() <= 0 || array.height() <= 0) return;
+        float ur = Math.max(0f, Math.min(1f, u));
+        // The guest Camera app shows a 4:3 portrait viewfinder spanning the panel width,
+        // starting about 8.5% down the panel (from the 702 device screenshot layout).
+        float vr = Math.max(0f, Math.min(1f, (v - 0.085f) / 0.615f));
+        if (current.front) ur = 1f - ur;
+        float us, vs;
+        switch (sensorOrientation) {
+            case 90: us = vr; vs = 1f - ur; break;
+            case 270: us = 1f - vr; vs = ur; break;
+            case 180: us = 1f - ur; vs = 1f - vr; break;
+            default: us = ur; vs = vr; break;
+        }
+        int cx = Math.round(us * array.width());
+        int cy = Math.round(vs * array.height());
+        int half = Math.min(array.width(), array.height()) / 8;
+        Rect r = new Rect(Math.max(0, cx - half), Math.max(0, cy - half),
+                          Math.min(array.width() - 1, cx + half), Math.min(array.height() - 1, cy + half));
+        try {
+            meteringRegions = new MeteringRectangle[]{new MeteringRectangle(r, 1000)};
+            CaptureRequest.Builder trigger = builder(CameraDevice.TEMPLATE_PREVIEW);
+            trigger.addTarget(reader.getSurface());
+            trigger.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+            trigger.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
+            Log.i("iDroidCamera", "tap focus " + u + "," + v + " -> sensor " + r.toShortString());
+            session.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
+            session.capture(trigger.build(), null, handler);
+        } catch (CameraAccessException | IllegalStateException e) {
+            Log.w("iDroidCamera", "tap focus failed", e);
+        }
     }
 
     private CaptureRequest request(int template, Surface target) throws CameraAccessException {
@@ -703,6 +777,7 @@ final class CameraLink implements Closeable {
         try {
             CaptureRequest.Builder pre = builder(CameraDevice.TEMPLATE_PREVIEW);
             pre.addTarget(reader.getSurface());
+            pre.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             pre.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
             pre.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START);
             session.capture(pre.build(), new CameraCaptureSession.CaptureCallback() {
@@ -779,6 +854,9 @@ final class CameraLink implements Closeable {
     private void releaseCamera() {
         generation++;
         activeClient = null;
+        meteringRegions = null;
+        activeArray = null;
+        fpsRange = null;
         if (session != null) { session.close(); session = null; }
         if (camera != null) { camera.close(); camera = null; }
         if (reader != null) { reader.close(); reader = null; }

@@ -227,6 +227,10 @@ public final class MainActivity extends Activity {
         }
         link = new PanelLink(panel, this);
         panel.setLink(link);
+        panel.setTapListener((u, v) -> {
+            CameraLink c = camera;
+            if (c != null) c.tapFocus(u, v);
+        });
         BridgeServer.setLink(link);
         BridgeServer.start(this);
         if (device.ios()) LocationLink.ask(this);  // where it is, for iOS's Location Services (asked once)

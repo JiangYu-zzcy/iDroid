@@ -249,6 +249,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      */
     private static volatile long layerFramesAtBoot;
     private boolean waking;            // main thread: the touch under way is the side button
+    /** A quick single-finger tap on the panel (normalized 0..1 coordinates). */
+    interface TapListener { void onTap(float u, float v); }
+    private TapListener tapListener;
+    private boolean tapOk;
+    private long tapAt;
+    private float tapX, tapY;
+
+    void setTapListener(TapListener l) { tapListener = l; }
     private volatile String status = "", statusDetail = "";  // none for an ordinary boot
     private volatile boolean failed;  // the boot ended: the word and its reason are the screen, and the layer is hidden
     private final Object drawLock = new Object();  // one drawing at a time: the link's thread, the main one, a boot's
@@ -2167,6 +2175,20 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         if (zoomButton != null && zoomTouch(e)) return true;
         trackScroll(e);
+        if (action == MotionEvent.ACTION_DOWN) {
+            tapOk = true;
+            tapAt = timeOf(e);
+            tapX = e.getX();
+            tapY = e.getY();
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            tapOk = false;
+        } else if (action == MotionEvent.ACTION_MOVE && tapOk) {
+            float dx = e.getX() - tapX, dy = e.getY() - tapY;
+            float slop = 12 * getResources().getDisplayMetrics().density;
+            if (dx * dx + dy * dy > slop * slop) tapOk = false;
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            tapOk = false;
+        }
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
@@ -2219,6 +2241,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     int f = fingerOf(e.getPointerId(i), false);
                     if (f >= 0) {
                         int phase = canceled ? PanelLink.CANCEL : PanelLink.UP;
+                        if (tapOk && !canceled && e.getPointerCount() == 1) {
+                            float[] pt = new float[2];
+                            if (timeOf(e) - tapAt <= 280_000_000L && mapToPanel(e.getX(i), e.getY(i), pt)
+                                    && tapListener != null)
+                                tapListener.onTap(pt[0], pt[1]);
+                        }
+                        tapOk = false;
                         send(timeOf(e), f, phase, e.getX(i), e.getY(i));
                         pointerOfFinger[f] = -1;
                     }
