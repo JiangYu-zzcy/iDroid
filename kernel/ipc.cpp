@@ -60,6 +60,7 @@ struct Msg {
   uint32_t dest_right;
   uint32_t reply_port;
   uint8_t reply_right;
+  uint32_t dest_send_port;  // destination port whose srights ref this message owns (0 if none)
   uint64_t io_notifier;  // the weak notifier reference carried by an IOKit callback
   bool starts_io_interest;  // the first descriptor owns the registration right
   uint32_t ndesc;
@@ -749,6 +750,7 @@ void destroy_msg(Msg* m) {
     // An unread callback gone: the next change sends another.
     if (const uint32_t id = port_for_key(m->io_notifier)) g->ports[id].interest_queued = false;
   }
+  if (m->dest_send_port) drop_send(m->dest_send_port);
   release_right(m->reply_port, m->reply_right);
   for (uint32_t i = 0; i < m->ndesc; ++i) {
     Desc& d = m->descs[i];
@@ -871,12 +873,17 @@ void kill_port(uint32_t id, bool wake_self) {
   }
   p.alive = false;
   p.recv_task = -1;
+  // XNU's ipc_port_destroy turns a pending no-senders request into a send-once
+  // notification; take it before draining so queued send rights cannot fire it.
+  NotifyRef ns = p.ns_notify;
+  p.ns_notify = {};
   while (Msg* m = p.head) {
     p.head = m->next;
     destroy_msg(m);
   }
   p.tail = nullptr;
   p.count = 0;
+  if (notify_alive(ns)) notify_send_once(ns.port);
   leave_sets(id);
   auto kill_entry = [&](uint32_t t, uint32_t idx, bool clear_reverse) {
     if (!g->tasks[t].used) return;
@@ -1273,6 +1280,10 @@ CopyoutMeta prepare_copyout_msg(Msg* m, uint32_t dest_id) {
       }
     }
   }
+  if (uint32_t dport = m->dest_send_port) {
+    m->dest_send_port = 0;
+    drop_send(dport);
+  }
   return meta;
 }
 
@@ -1433,6 +1444,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
           p.head = m->next;
           if (!p.head) p.tail = nullptr;
           --p.count;
+          destroy_msg(m);
           if (out_more) {
             bool more = p.head != nullptr;
             if (!more && e->pset) {
@@ -1442,12 +1454,14 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
             }
             *out_more = more;
           }
-          destroy_msg(m);
           return MACH_RCV_TOO_LARGE;
         }
         p.head = m->next;
         if (!p.head) p.tail = nullptr;
         --p.count;
+        meta = prepare_copyout_msg(m, id);
+        *out_size = meta.size;
+        got = m;
         if (out_more) {
           bool more = p.head != nullptr;
           if (!more && e->pset) {
@@ -1457,9 +1471,6 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
           }
           *out_more = more;
         }
-        meta = prepare_copyout_msg(m, id);
-        *out_size = meta.size;
-        got = m;
       } else {
         if (out_more) *out_more = false;
         if (!waitp.alive && !e->pset) return MACH_RCV_PORT_DIED;
@@ -2813,6 +2824,7 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
   Msg* m;
   uint64_t r = copyin_msg(msg, size, bits & ~0x1F1Fu, 0, id, &m);
   if (r) {
+    release_right(dest_id, right);
     drop_send(notifier);
     return r;
   }
@@ -2822,6 +2834,7 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
   m->sender_auid = -1;
   m->sender_asid = 100000;
   m->dest_right = right;
+  if (right == R_SEND) m->dest_send_port = dest_id;
   if (notifier) {
     m->descs[0].port = notifier;
     m->starts_io_interest = true;
@@ -2864,7 +2877,10 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
           send_err = copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &m, &deallocs);
           if (!send_err) {
             m->dest_right = right == R_RECEIVE ? R_SEND : right;
+            if (right == R_SEND) m->dest_send_port = dest_id;
             enqueue(dest_id, m);
+          } else {
+            release_right(dest_id, right);
           }
         }
       }
