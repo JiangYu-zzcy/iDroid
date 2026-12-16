@@ -21,6 +21,7 @@ import android.widget.Toast;
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -30,6 +31,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.ZipEntry;
@@ -147,7 +149,15 @@ final class Installer {
         InstallHistory.show(activity);
     }
 
+    private interface Unpacker {
+        int unpack(File to, InstallJobs store, InstallJobs.Job job) throws IOException;
+    }
+
     private static void install(Context c, InstallJobs store, InstallJobs.Job job, Uri uri) throws IOException {
+        install(c, store, job, (to, s, j) -> unpack(c, uri, to, s, j));
+    }
+
+    private static void install(Context c, InstallJobs store, InstallJobs.Job job, Unpacker unpacker) throws IOException {
         File inbox = store.inbox, part = new File(inbox, job.id + ".part");
         File staging = null;
         String failure = null;
@@ -156,7 +166,7 @@ final class Installer {
             store.save(job, "unpacking", "");
             if (!part.mkdir()) throw new IOException("Cannot create staging directory");
             staging = part;
-            int found = unpack(c, uri, part, store, job);
+            int found = unpacker.unpack(part, store, job);
             String incomplete = found == 0 ? IpaPayload.check(part) : null;
             if (found != 0) {
                 failure = c.getString(found < 0 ? R.string.ipa_not_zip : R.string.ipa_no_payload, job.name);
@@ -255,6 +265,39 @@ final class Installer {
                 toast(c, c.getString(R.string.share_failed));
             }
         });
+    }
+
+    /** A local IPA for tools/idroid.py: unpacks and queues it, returning the job id. */
+    static String installLocal(Context c, File ipa, String name) throws IOException {
+        Device device = Device.current(c);
+        if (!device.ios() || !device.installed(c)) throw new IOException("no iOS system installed");
+        File home = device.home(c);
+        try {
+            return worker.submit(() -> {
+                if (!new File(home, "root/sbin/launchd").exists()) throw new IOException("iOS system is not installed");
+                InstallJobs store = new InstallJobs(home);
+                InstallJobs.Job job = new InstallJobs.Job(InstallJobs.newId(), name);
+                store.save(job, "queued", "");
+                install(c, store, job, (to, s, j) -> unpackFile(ipa, to, s, j));
+                return job.id;
+            }).get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted", e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            throw new IOException(cause);
+        }
+    }
+
+    private static int unpackFile(File ipa, File to, InstallJobs store, InstallJobs.Job job) throws IOException {
+        IpaSpace space = new IpaSpace(to::getUsableSpace);
+        space.check(IpaSpace.payloadBytes(ipa));
+        IpaPayload.Symlinks symlinks = IpaPayload.readSymlinks(ipa);
+        try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(new FileInputStream(ipa), 1 << 16))) {
+            return extract(to, store, job, zip, space, symlinks);
+        }
     }
 
     static void shared(Context app, InstallJobs store, String key) {

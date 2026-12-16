@@ -109,6 +109,11 @@ final class PanelLink {
         return !running;
     }
 
+    /** Whether an active link is connected to the guest's panel server. */
+    boolean connected() {
+        return running && socket != null;
+    }
+
     void stop() {
         HostSocket s;
         Thread r, w;

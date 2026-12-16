@@ -227,6 +227,8 @@ public final class MainActivity extends Activity {
         }
         link = new PanelLink(panel, this);
         panel.setLink(link);
+        BridgeServer.setLink(link);
+        BridgeServer.start(this);
         if (device.ios()) LocationLink.ask(this);  // where it is, for iOS's Location Services (asked once)
         if (device.ios()) {
             homeReady = new HomeReady(this, panel, new GuestShare(this, device.home(this)), () -> {
@@ -1086,6 +1088,7 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel, this);
         volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
         panel.setLink(link);
+        BridgeServer.setLink(link);
         super.onStop();
     }
 
