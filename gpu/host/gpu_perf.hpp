@@ -241,6 +241,27 @@ class GpuPerf {
     return !r.refused;
   }
 
+  // Places one thread of this process now, outside the scan's 500 ms interval: the host's own
+  // threads are placed at the moment it starts them, since a thread it accepts is a frame
+  // thread (gpu-client-N) that the next QueueCreate scan may not come for a while, or at all.
+  // A thread already placed is not asked again. False when it is no frame thread or was refused.
+  bool place_thread(int32_t tid, const char* comm) {
+    std::lock_guard<std::mutex> hold(lock_);
+    plan_locked();
+    std::string name = comm ? comm : "";
+    // Linux truncates a thread's comm to 15 bytes. Truncate here too, so the name stored in
+    // boosted_ is the one /proc/self/task reports and the next scan recognises the thread.
+    if (name.size() > 15) name.resize(15);
+    return place_one_locked(Thread{tid, name});
+  }
+
+  // A thread this host started and has now finished: its record goes, so a TID Linux reuses for
+  // another thread is not taken for the one already placed.
+  void forget_thread(int32_t tid) {
+    std::lock_guard<std::mutex> hold(lock_);
+    boosted_.erase(tid);
+  }
+
   // Each thread of this process whose work is a frame's. QueueCreate bursts call this often: a
   // full scan waits 500 ms after the last (the first always scans), and a thread it has placed is
   // not placed again unless its TID now names another thread.
@@ -255,25 +276,7 @@ class GpuPerf {
     std::unordered_set<int32_t> live;
     for (const Thread& t : seams_.threads()) {
       live.insert(t.tid);
-      if (!is_frame_thread(t.comm)) continue;
-      auto it = boosted_.find(t.tid);
-      if (it != boosted_.end() && it->second == t.comm) continue;
-      Refusal refused;
-      if (boost_tid(t.tid, -8, true, &refused)) {
-        boosted_[t.tid] = t.comm;
-      } else if (refused.refused) {
-        // Once or twice only: a refusal is what a restricted process does every time, and the
-        // scan that would repeat it runs every 500 ms. The two calls count their refusals apart,
-        // so a thread whose render priority its process's ceiling refuses does not spend the
-        // lines the affinity's refusal needs.
-        int& seen = refused.affinity ? affinity_refusals_ : nice_refusals_;
-        if (seen < 3) {
-          ++seen;
-          say_("the CPU placement: %s for %s (%d) on tid %d was refused; the next scan tries it again",
-               refused.affinity ? "the affinity" : "the render priority", t.comm.c_str(),
-               refused.error, static_cast<int>(t.tid));
-        }
-      }
+      place_one_locked(t);
     }
     for (auto it = boosted_.begin(); it != boosted_.end();)
       if (live.count(it->first)) ++it; else it = boosted_.erase(it);
@@ -290,6 +293,34 @@ class GpuPerf {
   const GpuPlan& plan() const { return plan_; }
 
  private:
+  // One thread, under lock: a frame thread not already placed is given the placement. Returns
+  // whether it took it. The refusal budgets are the two calls', three lines each, as the scan
+  // logs them.
+  bool place_one_locked(const Thread& t) {
+    if (!is_frame_thread(t.comm)) return false;
+    auto it = boosted_.find(t.tid);
+    if (it != boosted_.end() && it->second == t.comm) return true;
+    Refusal refused;
+    if (boost_tid(t.tid, -8, true, &refused)) {
+      boosted_[t.tid] = t.comm;
+      return true;
+    }
+    if (refused.refused) {
+      // Once or twice only: a refusal is what a restricted process does every time, and the
+      // scan that would repeat it runs every 500 ms. The two calls count their refusals apart,
+      // so a thread whose render priority its process's ceiling refuses does not spend the
+      // lines the affinity's refusal needs.
+      int& seen = refused.affinity ? affinity_refusals_ : nice_refusals_;
+      if (seen < 3) {
+        ++seen;
+        say_("the CPU placement: %s for %s (%d) on tid %d was refused; the next scan tries it again",
+             refused.affinity ? "the affinity" : "the render priority", t.comm.c_str(),
+             refused.error, static_cast<int>(t.tid));
+      }
+    }
+    return false;
+  }
+
   // The plan, once, and its one line of log: init and the first scan both come through here, so
   // a host that never calls init still says which case it is in.
   void plan_locked() {
