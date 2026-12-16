@@ -145,42 +145,10 @@ func cameraCmd(args []string) error {
 			return err
 		}
 	}
-	// Some iOS 27 builds read the generic iOS profile rather than the board copy. Keep its
-	// wide-color feature off too so StyleEngine::Apply (StaticAndHeap) is not requested.
-	generic := filepath.Join(root, "System/Library/PrivateFrameworks/CMCapture.framework/iOS/AVCaptureSession.plist")
-	if generic != path {
-		if src, readErr := os.ReadFile(generic); readErr == nil {
-			if patched, patchErr := patchWideColorFalse(src); patchErr == nil {
-				if err = writeCameraFile(generic, patched); err != nil {
-					return err
-				}
-			}
-		}
-	}
 	if err = defaultCameraEncoding(root); err != nil {
 		return err
 	}
 	return publishCameraServices(filepath.Join(root, registryDir, registryFile))
-}
-
-// patchWideColorFalse clears wideColorSupported in a camera profile's common settings. The
-// generic iOS/ profile is read by cameracaptured on newer iPhones; the board copy alone did
-// not remove the StyleEngine argument-buffer pipeline there.
-func patchWideColorFalse(source []byte) ([]byte, error) {
-	var profile map[string]any
-	if _, err := plist.Unmarshal(source, &profile); err != nil {
-		return nil, err
-	}
-	common, _ := profile["AVCaptureDeviceCommonSettings"].(map[string]any)
-	if common == nil {
-		return source, nil
-	}
-	if _, ok := common["wideColorSupported"]; !ok {
-		return source, nil
-	}
-	common["wideColorSupported"] = false
-	profile["AVCaptureDeviceCommonSettings"] = common
-	return plist.Marshal(profile, plist.BinaryFormat)
 }
 
 func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte, error) {
@@ -298,23 +266,17 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 				"Default": 8, "RealTime": 24, "WriteCombine": 4,
 			}
 		}
-		// The Camera2 stream provides SDR NV12 only (420v/420f). Turning wide colour off
-		// keeps cameracaptured on its standard-gamut preview path instead of loading the
-		// wide-colour StyleEngine compute pipeline (which needs argument-buffer texture
-		// handles the current Vulkan translator refuses) and 10-bit intermediates.
+		// Keep the Camera2 passthrough from preloading portrait/blur effects that the
+		// provider cannot feed, but do not strip capabilities ARKit/Measure and Live Photo
+		// need: wide colour, face/object detection, semantic rendering, vitality scoring.
 		for _, k := range []string{
 			"BackgroundBlurSupported", "BackgroundReplacementSupported",
 			"ReactionEffectsSupported", "StudioLightingSupported",
 			"smartCameraSupported", "softISPSupported",
-			"livePhotoVitalityScoringSupported", "objectDetectionSupported",
-			"faceTrackingSupported", "wideColorSupported",
 		} {
 			if _, ok := common[k]; ok {
 				common[k] = false
 			}
-		}
-		if _, ok := common["SemanticRenderingVersion"]; ok {
-			common["SemanticRenderingVersion"] = 0
 		}
 	}
 	return plist.Marshal(profile, plist.BinaryFormat)
