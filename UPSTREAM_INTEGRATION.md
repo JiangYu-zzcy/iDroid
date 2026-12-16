@@ -38,3 +38,5 @@ All merged upstream commits below were cherry-picked with `git cherry-pick -x -s
 | --- | --- | --- | --- | --- |
 | DNS/CNAME + IPv6 fast-fail + DNS forwarding | iamr0s <41138521+iamr0s@users.noreply.github.com> | iamr0s/fix/dns-cname-vpn-passthrough | #2317, commit cca758c8 | kernel/bsd_net.cpp, kernel/bsd_sysctl.cpp, guest/dns/idroid-dns.c, tests/host/socktest.cpp. The PR's NetworkLink.java rewrite was deliberately skipped because this fork already carries upstream #2357 network diagnostics; only the kernel/guest DNS parts are applied. |
 
+
+| Fast NV12 camera/video copy + socket buffers | Alan Heverton <alanheverton7@gmail.com> | alanheverton/pr/video-nv12-fast-copy | #2313, commit 678ce08a | app/src/dev/idroid/panel/CameraYuv.java, VideoDecoderLink.java, kernel/bsd.cpp, tests/android/CameraYuvTest.java; adapted CameraLink.java to use CameraYuv.copyNv12Direct for interleaved NV12 at rotation 0. The fast path keeps quality, only cuts CPU copy cost (fork commit d133861). |
