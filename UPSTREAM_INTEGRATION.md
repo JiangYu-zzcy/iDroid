@@ -31,3 +31,10 @@ All merged upstream commits below were cherry-picked with `git cherry-pick -x -s
 - Official releases observed: v0.9 (2026-12-15), beta 0.9-14-g1c1263d.
 - PR #1963 (feedback-loop two-plane blend) remains open upstream; this fork has its own rebased version of that patch.
 - Our iPhone15 profile, full-screen Dynamic Island, brightness sync, Codemagic workflow and fork README/test-keystore remain fork-local changes.
+
+## Open PR taken selectively
+
+| Source | Original author | Upstream branch | PR / commit | What was taken |
+| --- | --- | --- | --- | --- |
+| DNS/CNAME + IPv6 fast-fail + DNS forwarding | iamr0s <41138521+iamr0s@users.noreply.github.com> | iamr0s/fix/dns-cname-vpn-passthrough | #2317, commit cca758c8 | kernel/bsd_net.cpp, kernel/bsd_sysctl.cpp, guest/dns/idroid-dns.c, tests/host/socktest.cpp. The PR's NetworkLink.java rewrite was deliberately skipped because this fork already carries upstream #2357 network diagnostics; only the kernel/guest DNS parts are applied. |
+
