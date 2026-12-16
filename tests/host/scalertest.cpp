@@ -332,6 +332,20 @@ int main() {
     expect(near(px, 178, 50, 50, 2) && px[3] == 255, "over: half red over grey");
   }
 
+  // A clear overlay except for two pixels. Advance through the clear pixels, do not
+  // treat nonzero colour with zero alpha as black, and leave the border untouched.
+  {
+    const iosurface::Props s = bgra(5, 1), d = bgra(7, 1);
+    std::vector<uint8_t> sm(s.alloc_size), dm(d.alloc_size, 42);
+    sm[4] = 17;
+    sm[12] = 35, sm[15] = 255;
+    auto expected = dm;
+    expected[8] += 17;
+    expected[16] = 35, expected[17] = 0, expected[18] = 0, expected[19] = 255;
+    scaler::copy(s, sm.data(), {0, 0, 5, 1}, d, dm.data(), {1, 0, 5, 1}, 0, true);
+    expect(dm == expected, "over: clear, additive and opaque pixels in a subrectangle");
+  }
+
   printf(failures ? "FAILED\n" : "done\n");
   return failures ? 1 : 0;
 }
