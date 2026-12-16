@@ -4,6 +4,7 @@
 #include "iokit.h"
 
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <ctime>
@@ -27,6 +28,8 @@
 #include <utility>
 #include <vector>
 
+#include "acm.h"
+#include "aks.h"
 #include "battery.h"
 #include "commpage.h"
 #include "gpu.h"
@@ -41,6 +44,7 @@
 #include "scaler.h"
 #include "shm.h"
 #include "signals.h"
+#include "trap.h"
 #include "vm.h"
 #include "wifi.h"
 
@@ -519,6 +523,42 @@ int add_node(const Value& v, int parent) {
   return idx;
 }
 
+// The Apple Credential Manager, the kext that holds the authentication contexts (what
+// LocalAuthentication, coreauthd and Settings' passcode screens create and ask). Its client
+// library (ACMKernelControl: IOServiceMatching("AppleCredentialManager"), IOServiceOpen type
+// 0, then one struct method, selector 0, a command in and its answer out) finds no such
+// service here: ACMContextCreate fails with -5, and Photos' Recently Deleted then asks for a
+// passcode that was never set. The service is published so the library gets its connection;
+// each command's id is logged (--log missing).
+void add_credential_manager() {
+  int parent = -1;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    if (g_nodes[i].cls == "AppleCredentialManager") return;
+    if (parent < 0 && g_nodes[i].cls == "IOResources") parent = static_cast<int>(i);
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  }
+  if (parent < 0) return;
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+  Node n;
+  n.name = n.cls = "AppleCredentialManager";
+  n.chain = {"AppleCredentialManager", "IOService", "IORegistryEntry", "OSObject"};
+  n.id = top + 1;
+  n.planes = 1;
+  n.props.t = Value::kDict;
+  n.props.dict = {{"IOClass", str("AppleCredentialManager")},
+                  {"IOProviderClass", str("IOResources")},
+                  {"IOUserClientClass", str("AppleCredentialManagerUserClient")}};
+  n.parent = parent;
+  g_nodes[parent].children.push_back(static_cast<int>(g_nodes.size()));
+  g_nodes.push_back(std::move(n));
+}
+
 void add_virtual_services() {
   int platform = -1;
   uint64_t top = 0;
@@ -930,11 +970,35 @@ void size_disk() {
   }
 }
 
+// Whether a registry property carries a meaningful value (not absent, not empty, not zero).
+bool useful_value(const Value* v) {
+  if (!v) return false;
+  if (v->t == Value::kNumber) return v->num != 0;
+  if (v->t == Value::kData) {
+    for (char c : v->s)
+      if (c) return true;
+    return false;
+  }
+  if (v->t == Value::kString) return !v->s.empty();
+  return true;
+}
+
+Value data_value(const uint8_t* p, size_t n) {
+  Value v;
+  v.t = Value::kData;
+  v.s.assign(reinterpret_cast<const char*>(p), n);
+  return v;
+}
+
 // Exposes the device-tree root as IOPlatformExpertDevice in both IODeviceTree and IOService
 // planes (matching XNU's platform expert device node) and populates IOPlatformSerialNumber
 // and DeviceTree serial-number on both IOPlatformExpertDevice and AppleARMPE. libMobileGestalt
 // queries IOServiceMatching("IOPlatformExpertDevice") for IOPlatformSerialNumber; without this
 // class on a node in the registry, Settings > General > About shows "Not Available".
+// The hardware identity properties (chip-id, unique-chip-id = ECID, board-id, targets, ...)
+// are made visible on both the platform expert and the device-tree root: AuthKit/akd reads
+// them for the device identity (ChipID/ECID), and the root's values are otherwise only on the
+// device-tree node.
 void configure_platform() {
   int platform = -1;
   for (size_t i = 0; i < g_nodes.size(); ++i) {
@@ -989,11 +1053,39 @@ void configure_platform() {
     dt.planes |= 1;  // present in both IOService and IODeviceTree planes, as in XNU
     set_prop(dt.props, "IOPlatformSerialNumber", serial_str);
     set_prop(dt.props, "serial-number", serial_data);
+    // Hardware identity fields a restored device tree may keep as placeholders or only on
+    // one node. Default to the phone's A15/D27 values, then mirror every useful identity
+    // property to both the platform expert and the device-tree root.
+    struct IdentityDefault { const char* key; std::vector<uint8_t> value; };
+    static const IdentityDefault kDefaults[] = {
+        {"chip-id", {0x10, 0x81, 0x00, 0x00}},
+        {"unique-chip-id", {0x70, 0x6F, 0x5E, 0x4D, 0x3C, 0x2B, 0x1A, 0x00}},
+        {"board-id", {0x0E, 0x00, 0x00, 0x00}},
+    };
+    for (const auto& d : kDefaults) {
+      if (!useful_value(dt.props.get(d.key)))
+        set_prop(dt.props, d.key, data_value(d.value.data(), d.value.size()));
+    }
     if (platform >= 0) {
+      Node& pe = g_nodes[platform];
       for (const char* k : {"IOPlatformUUID", "model", "compatible"}) {
         if (!dt.props.get(k)) {
-          if (const Value* v = g_nodes[platform].props.get(k)) set_prop(dt.props, k, *v);
+          if (const Value* v = pe.props.get(k)) set_prop(dt.props, k, *v);
         }
+      }
+      static const char* const kIdentityKeys[] = {
+          "chip-id", "unique-chip-id", "board-id", "serial-number", "mlb-serial-number",
+          "region-info", "model-number", "regulatory-model-number", "target-type",
+          "product-name", "mac-address-wifi0", "mac-address-bluetooth0", "IOPlatformUUID",
+          "model", "compatible",
+      };
+      for (const char* k : kIdentityKeys) {
+        const Value* dtv = dt.props.get(k);
+        const Value* pev = pe.props.get(k);
+        const Value* src = useful_value(dtv) ? dtv : useful_value(pev) ? pev : nullptr;
+        if (!src) continue;
+        set_prop(dt.props, k, *src);
+        set_prop(pe.props, k, *src);
       }
     }
   }
@@ -1037,6 +1129,7 @@ void load() {
   configure_platform();
   size_disk();
   add_virtual_services();
+  add_credential_manager();
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
   add_network_stack();
@@ -3515,8 +3608,6 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       std::vector<uint64_t> scalars = rd.scalars();
       std::string inband = rd.inband();
       uint64_t ool_in = rd.u64(), ool_in_size = rd.u64();
-      if (ool_in && ool_in_size && ool_in_size <= (64u << 20))
-        inband.assign(reinterpret_cast<const char*>(ool_in), ool_in_size);
       uint32_t inband_out = rd.u32(), scalar_out = rd.u32();
       // A struct output of more than 4096 bytes is written at ool_output, in the caller.
       uint64_t ool_addr = rd.u64();
@@ -3538,6 +3629,18 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         out.u64(0);  // ool_output_size
         return true;
       }
+      if (ool_in_size) {
+        // Validate the guest range before resizing inband (up to 64 MiB) on an invalid pointer.
+        if (!ool_in || ool_in_size > (64u << 20) || !vm::range_in_guest(ool_in, ool_in_size)) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        inband.resize(ool_in_size);
+        if (!trap::copy_in(inband.data(), ool_in, ool_in_size)) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+      }
       const Connection cn = *conn;
       const std::string& cls = g_nodes[cn.node].cls;
       // So are the display's calls of a swap and a method of IOSurface's that is not here,
@@ -3546,11 +3649,19 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       const bool frame_call = !log_on(Log::kTrap) &&
                               ((cls == "IOMobileFramebufferShim" && selector >= 4 && selector <= 6) ||
                                (cls == "IOSurfaceRoot" && selector == 58));
-      if (log_on(Log::kMissing) && !gpu_call && !frame_call) {
-        char hex[400] = {};
-        uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;
-        for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, "%02x ", rq.body[k]);
-        logf("  io_connect_method body(%u): %s", rq.size, hex);
+      // A request to the credential manager can carry a credential: its own branch below
+      // logs the command's id, and the body stays out of the log.
+      // Exclude sensitive AppleKeyStore key/plaintext payloads from the raw 120-byte body hex
+      // dump so keychain secrets never enter diagnostic logs.
+      const bool redact_body = cls == "AppleKeyStore" &&
+                               (selector == 10 || selector == 11 || selector == 43);
+      if (log_on(Log::kMissing) && !gpu_call && !frame_call && cls != "AppleCredentialManager") {
+        if (!redact_body) {
+          char hex[400] = {};
+          uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;
+          for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, "%02x ", rq.body[k]);
+          logf("  io_connect_method body(%u): %s", rq.size, hex);
+        }
         logf("IOConnectCall %s type %u selector %u (in %zu/%zu, out %u/%u/%llu)", cls.c_str(), cn.type,
              selector, scalars.size(), inband.size(), scalar_out, inband_out, (unsigned long long)ool_out);
       }
@@ -3817,6 +3928,48 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (inband_out < sizeof state) { out.ret = kIOReturnNoSpace; return true; }
         inband_out = sizeof state;
         memcpy(obytes.data(), state, sizeof state);
+      } else if (cls == "AppleKeyStore" && selector == 43) {
+        // aks_ref_key_* multiplexer: scalar[0] is the keybag handle, input struct is a DER
+        // dictionary with operation "o", output struct (often 32 KiB OOL) is DER-encoded.
+        if (async) {
+          out.ret = kIOReturnUnsupported;
+          return true;
+        }
+        if (scalars.size() != 1 || inband.empty() || scalar_out != 0) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        std::vector<uint8_t> resp;
+        int32_t r = aks::ref_key_method(static_cast<int32_t>(scalars[0]),
+                                        reinterpret_cast<const uint8_t*>(inband.data()), inband.size(), resp);
+        if (r) {
+          ILOG(kMissing, "AppleKeyStore ref_key -> %#x (in %zu)", r, inband.size());
+          out.ret = r;
+          return true;
+        }
+        if (ool_out) {
+          if (!ool_addr) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          if (resp.size() > ool_out) {
+            out.ret = kIOReturnNoSpace;
+            return true;
+          }
+          if (!resp.empty() && !trap::copy_out(ool_addr, resp.data(), resp.size())) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          ool_written = resp.size();
+          inband_out = 0;
+        } else {
+          if (resp.size() > inband_out) {
+            out.ret = kIOReturnNoSpace;
+            return true;
+          }
+          obytes.assign(resp.begin(), resp.end());
+          inband_out = static_cast<uint32_t>(resp.size());
+        }
       } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
         // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).
         // powerd calls this in IOPMAssertionDeclareSystemActivityWithProperties;
@@ -3896,6 +4049,79 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             }
           }
         } else if (selector > 1) {
+          out.ret = kIOReturnUnsupported;
+          return true;
+        }
+      } else if (cls == "AppleCredentialManager") {
+        // ACMKernelControl's one method: a command ('DRCS' magic, command id at +4, version
+        // 2 at +7, payload from +8) in, its answer out.
+        // The command's id only: what follows it can carry a credential.
+        ILOG(kMissing, "ACM command %#x, selector %u: %zu bytes in, %u out",
+             inband.size() > 4 ? static_cast<uint8_t>(inband[4]) : 0, selector, inband.size(), inband_out);
+        if (selector == 2 && scalar_out >= 1) {
+          // The library's read of the kext's log level (updateLogLevelFromKext): 0.
+          oscal[0] = 0;
+        } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4) &&
+                   (static_cast<uint8_t>(inband[4]) == 0x24 || static_cast<uint8_t>(inband[4]) == 0x34)) {
+          // ACMContextCreate (0x24; 0x34 with the flags): a 21-byte answer, as the library
+          // reads it: the new context's 16-byte identifier, a flag byte, and 4 bytes it keeps
+          // in the context. Identifiers are only names: the kext's contexts hold no secret
+          // here (no passcode is set, and nothing is verified against one).
+          if (inband_out < 21) { out.ret = kIOReturnBadArgument; return true; }
+          inband_out = 21;
+          obytes.assign(21, 0);
+          if (getrandom(obytes.data(), 16, 0) != 16) { out.ret = kIOReturnNoResources; return true; }
+        } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4)) {
+          // The commands of the client library (ACMLib's LibCall_*, by the id at +4; the
+          // library's own code says which reply it reads). No passcode is set, so no
+          // credential is held and no variable has a value.
+          //   0x02 ContextDelete(id), 0x05 ContextAddCredentialWithScope, 0x06 and 0x09
+          //   RemoveCredentialsBy..., no output: done;
+          //   0x19 GetEnvironmentVariable(id u32) -> its value, raw: 4 bytes, 0;
+          //   0x29 ContextGetData(id, type, ...) -> the data, raw: 4 bytes, 0;
+          //   0x33 SEPControl -> a length (u32) and that many bytes (below);
+          //   0x13 ContextGetExternalForm(id), no output: the external form is the
+          //   identifier itself, which the library copies once the call succeeds;
+          //   0x03 ContextVerifyPolicy(id, policy, ...) -> whether it is satisfied (u32)
+          //   and the requirement that would satisfy it (acm.h).
+          switch (static_cast<uint8_t>(inband[4])) {
+            case 0x02: case 0x05: case 0x06: case 0x09: case 0x13:
+              inband_out = 0;
+              break;
+            case 0x19: case 0x29:
+              if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
+              inband_out = 4;
+              obytes.assign(4, 0);
+              break;
+            case 0x03: {
+              if (!acm::device_owner_policy(inband.data(), inband.size())) {
+                out.ret = kIOReturnUnsupported;
+                return true;
+              }
+              if (inband_out < sizeof acm::kUnsatisfiedPasscode) { out.ret = kIOReturnNoSpace; return true; }
+              inband_out = sizeof acm::kUnsatisfiedPasscode;
+              obytes.assign(inband_out, 0);
+              memcpy(obytes.data(), acm::kUnsatisfiedPasscode, inband_out);
+              break;
+            }
+            case 0x33: {
+              // SEPControl (acm.h): a length (u32) and that many bytes, all zero.
+              uint32_t length = 0;
+              if (!acm::sep_control(inband.data(), inband.size(), length)) {
+                out.ret = kIOReturnBadArgument;
+                return true;
+              }
+              if (inband_out < 4 + length) { out.ret = kIOReturnNoSpace; return true; }
+              inband_out = 4 + length;
+              obytes.assign(inband_out, 0);
+              memcpy(obytes.data(), &length, 4);
+              break;
+            }
+            default:
+              out.ret = kIOReturnUnsupported;
+              return true;
+          }
+        } else {
           out.ret = kIOReturnUnsupported;
           return true;
         }
