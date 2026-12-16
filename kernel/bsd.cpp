@@ -1468,13 +1468,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (len && !vm::range_in_guest(args[0], len)) return Sys::fail(d::EFAULT_);
         return net_ctl_write(fd, buf, len);
       }
-      if (!guarded && log_on(Log::kTrap) && len < 1024) {
+      if (!guarded && (log_on(Log::kTrap) || log_on(Log::kStdio)) && len < 1024) {
         char t[200];
         size_t m = len < sizeof t - 1 ? len : sizeof t - 1;
         memcpy(t, buf, m);
         for (size_t q = 0; q < m; ++q) if (t[q] < 0x20 || t[q] > 0x7e) t[q] = '.';
         t[m] = 0;
-        logf("  write fd %d: %s", fd, t);
+        struct timespec lts;
+        clock_gettime(CLOCK_MONOTONIC, &lts);
+        logf("  [+%lld.%03ld] write fd %d: %s", (long long)lts.tv_sec, lts.tv_nsec / 1000000, fd, t);
       }
       if (dgram) {
         iovec iov{buf, len};
@@ -1540,14 +1542,16 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // EMSGSIZE for too many. Keep writev's count check before either.
       if (count <= 0 || count > 1024)
         return dgram ? Sys::fail(d::EINVAL_) : host(writev(fd, v, count));
-      if (!guarded && log_on(Log::kTrap) && (fd == 1 || fd == 2)) {
+      if (!guarded && (log_on(Log::kTrap) || log_on(Log::kStdio)) && (fd == 1 || fd == 2)) {
         for (int k = 0; k < count && k < 8; ++k) {
           char t[600];
           size_t m = v[k].iov_len < sizeof t - 1 ? v[k].iov_len : sizeof t - 1;
           memcpy(t, v[k].iov_base, m);
           for (size_t q = 0; q < m; ++q) if (t[q] < 0x20 || t[q] > 0x7e) t[q] = '.';
           t[m] = 0;
-          logf("  writev fd %d: %s", fd, t);
+          struct timespec lts;
+          clock_gettime(CLOCK_MONOTONIC, &lts);
+          logf("  [+%lld.%03ld] writev fd %d: %s", (long long)lts.tv_sec, lts.tv_nsec / 1000000, fd, t);
         }
       }
       if (dgram) return net_dgram_write(fd, v, count);

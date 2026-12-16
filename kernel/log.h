@@ -18,6 +18,7 @@ enum class Log : uint32_t {
   kCaller = 1u << 6,   // with trap: the guest return address of each call
   kFrames = 1u << 7,   // the display: swaps a second, picture waits and event-wait RPC timing;
                        // a moving finger's samples a second and how they were spaced
+  kStdio = 1u << 8,    // guest writes to stdout/stderr (with --only PROG, that program's log)
 };
 
 extern uint32_t g_log_mask;
