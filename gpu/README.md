@@ -169,8 +169,8 @@ system's frames when it is opened after the boot and has no firmware of its own
 none of this: the tests and the measurements below take the app's (`IDROID_TARGET=app`).
 
 What the boot switches off, and why, is in `scripts/boot-gpu.sh`: Core Animation's
-precompiled pipelines, compressed images and compute blurs (it blurs with render passes),
-the GPU for `cameracaptured`, SwiftUI's RenderBox on the GPU.
+precompiled pipelines, compressed images and compute blurs and variable blurs (it blurs with
+render passes), the GPU for `cameracaptured`, SwiftUI's RenderBox on the GPU.
 
 ## Tests
 
@@ -449,8 +449,9 @@ for the two Vulkan operations that separate the words without losing bits.
   an Adreno shader compiler crash, and shaders that read the attachment they draw into;
   RenderBox has not yet been re-tested with the in-place read fixes above).
 - Core Animation's compute kernels are slow on Adreno (an imageblock is emulated with
-  threadgroup memory and barriers). Its blurs are switched to render passes for that; the
-  backdrop's capture and the variable blur still run as kernels.
+  threadgroup memory and barriers). Its blurs, and its variable blurs' base-mip copy and
+  downsample, are switched to render passes for that (on a Mali-G715 one variable-blur kernel
+  pass took 9 to 16 ms); the backdrop's capture still runs as a kernel.
   `tests/guest/metalblur.m` times one of the kernels by itself.
 - On Adreno 840, linear sampling of `YCBCR8_444_2P` at 3840 × 2160 can exceed the
   runtime test's tolerance of 1.5/2048 at a texel centre. At (31, 0), a standalone Vulkan

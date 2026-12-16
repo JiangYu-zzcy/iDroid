@@ -572,7 +572,9 @@ final class Gpu {
         }
         Collections.addAll(o, "--system-env", "RB_DISABLE_GPU=1",
                 "--system-env", "CA_DISABLE_COMPUTE_BLUR=1",
-                "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+                "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1",
+                "--system-env", "CA_DISABLE_COMPUTE_COPY_BASE_MIP=1",
+                "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.
