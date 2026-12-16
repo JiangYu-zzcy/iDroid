@@ -231,6 +231,9 @@ public final class MainActivity extends Activity {
         if (device.ios()) {
             homeReady = new HomeReady(this, panel, new GuestShare(this, device.home(this)), () -> {
                 if (orientationLock != null) orientationLock.onHomeReady();
+                // Camera2 opens only once iOS is at the Home Screen; its provider startup
+                // otherwise competes with SpringBoard during boot and prolongs the splash.
+                if (resumed && !isInPictureInPictureMode()) runOnUiThread(this::openCameraLink);
             });
             // idroid-hostd is built for iOS (GuestFiles)
             host = new HostBridge(this);
@@ -722,7 +725,7 @@ public final class MainActivity extends Activity {
             macControls.reloadPrefs();
             macControls.updateHardwareKeyboard(getResources().getConfiguration());
         }
-        if (panel != null && !isInPictureInPictureMode()) openCameraLink();
+        if (panel != null && !isInPictureInPictureMode() && HomeReady.isSince(this, 0)) openCameraLink();
         updatePip();
         WindowBrightness.apply(this);
         if (brightness != null) brightness.reapply();  // guest slider wins over WindowBrightness
