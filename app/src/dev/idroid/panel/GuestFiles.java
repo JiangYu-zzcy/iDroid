@@ -84,9 +84,19 @@ final class GuestFiles {
         }
     }
 
+    private static String appVersion(Context c) {
+        try {
+            android.content.pm.PackageInfo p = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+            long code = android.os.Build.VERSION.SDK_INT >= 28 ? p.getLongVersionCode() : p.versionCode;
+            return p.versionName + ":" + code;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
+
     private static void camera(Context c, File root) {
         File staging = new File(c.getFilesDir(), "camera-provider");
-        if (copy(c, "assets/camera/", staging) == 0) return;
+        boolean assetsChanged = copy(c, "assets/camera/", staging) > 0;
         try {
             // With a "Back Ultra Wide Camera": the back camera at its widest zoom (0.6x on a Galaxy S24 Ultra).
             org.json.JSONObject lenses = CameraLink.capabilities(c);
@@ -103,6 +113,10 @@ final class GuestFiles {
                 throw e;
             }
             if (lenses.length() == 0) return;
+            String prepared = c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                    .getString("camera-prepared-version", "");
+            String version = appVersion(c);
+            if (!assetsChanged && version.equals(prepared)) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             Process p = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
                     new File(staging, "ISP.mediacapture").getPath(), inventory.getPath())
@@ -111,7 +125,12 @@ final class GuestFiles {
             if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 Log.w(TAG, "Camera preparation timed out");
-            } else if (p.exitValue() != 0) Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
+            } else if (p.exitValue() != 0) {
+                Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
+            } else {
+                c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                        .putString("camera-prepared-version", version).apply();
+            }
         } catch (IOException | android.hardware.camera2.CameraAccessException | org.json.JSONException | SecurityException e) {
             Log.w(TAG, "Cannot prepare camera", e);
         } catch (InterruptedException e) {
