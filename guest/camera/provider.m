@@ -741,7 +741,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
           if (kind == CAMERA_OUTPUT_PREVIEW && !still && tag == 0) {
             long long prod = __atomic_load_n(&idroidPreviewProduced, __ATOMIC_RELAXED);
             long long cons = __atomic_load_n(&idroidPreviewConsumed, __ATOMIC_RELAXED);
-            if (cons > 0 && prod - cons >= 2) {
+            if (cons > 0 && prod - cons >= 1) {
               ++perfDropped;
               continue;
             }
@@ -1029,7 +1029,8 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     preview_dimensions(state->width, state->height, &state->previewWidth, &state->previewHeight);
     // Temporary diagnostic toggle: the 1080p-class preview pool only when this flag file
     // exists, so old (sensor-size) and new pools can be A/B'd without rebuilding.
-    if (access("/private/var/tmp/cam-preview-pool", F_OK) != 0) {
+    if (access("/private/var/mobile/cam-preview-pool", F_OK) != 0 &&
+        access("/private/var/tmp/cam-preview-pool", F_OK) != 0) {
       state->previewWidth = state->width;
       state->previewHeight = state->height;
     }
