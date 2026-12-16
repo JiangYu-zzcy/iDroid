@@ -19,6 +19,13 @@
 
 #include "camperf.h"
 
+// Flow control between the capture pump and the preview-layer hook (same camera daemon):
+// the pump counts preview frames it emitted, the preview layer counts samples it drained.
+// At most two frames are allowed in the camera graph so latency stays at the pipeline's
+// own depth instead of growing into a multi-second queue.
+volatile long long idroidPreviewProduced = 0;
+volatile long long idroidPreviewConsumed = 0;
+
 #define TORCH_DEVICE "/dev/idroid-torch"
 #define TORCH_REQUEST_MAGIC 0x52544449u /* 'IDTR' */
 #define TORCH_STATUS_MAGIC 0x53544449u  /* 'IDTS' */
@@ -641,6 +648,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
   NSDictionary *pendingMetadata = nil;
   bool movieFromWire = false;
   int perfFrames = 0;
+  int perfDropped = 0;
   if (active && read_all(fd, sizes, sizeof(sizes)) &&
       supported_size(sizes[0]) && supported_size(sizes[1])) {
     camperf("P start sizes=%ux%u,%ux%u mono=%lld", sizes[0].width, sizes[0].height,
@@ -730,6 +738,14 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
         if (pendingMetadata) [metadata addEntriesFromDictionary:pendingMetadata];
         for (NSDictionary *output in outputs) {
           int kind = [output[@"Kind"] intValue];
+          if (kind == CAMERA_OUTPUT_PREVIEW && !still && tag == 0) {
+            long long prod = __atomic_load_n(&idroidPreviewProduced, __ATOMIC_RELAXED);
+            long long cons = __atomic_load_n(&idroidPreviewConsumed, __ATOMIC_RELAXED);
+            if (cons > 0 && prod - cons >= 2) {
+              ++perfDropped;
+              continue;
+            }
+          }
           bool takes;
           if (still) {
             takes = kind == CAMERA_OUTPUT_STILL;
@@ -766,18 +782,22 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
           }
           CVBufferSetAttachment(pixel, CFSTR("MetadataDictionary"),
                                 (CFTypeRef)metadata, kCVAttachmentMode_ShouldPropagate);
+          if (kind == CAMERA_OUTPUT_PREVIEW && !still && tag == 0)
+            __atomic_fetch_add(&idroidPreviewProduced, 1, __ATOMIC_RELAXED);
           long long t_e0 = camperf_ns();
           emit(pixel, pts);
           long long t_e1 = camperf_ns();
           if (!still && tag == 0 && kind == CAMERA_OUTPUT_PREVIEW) {
-            camperf("P n=%d mono=%lld ts=%lld pts=%lld/%d %ux%u dst=%zux%zu rtag=%.2f body=%.2f pool=%.2f fill=%.2f emit=%.2f age_rx=%.1f age_emit=%.1f cm_now=%lld",
+            camperf("P n=%d mono=%lld ts=%lld pts=%lld/%d %ux%u dst=%zux%zu rtag=%.2f body=%.2f pool=%.2f fill=%.2f emit=%.2f age_rx=%.1f age_emit=%.1f cm_now=%lld pd=%d q=%lld/%lld",
                     ++perfFrames, t_got, (long long)timestamp, (long long)pts.value, pts.timescale,
                     size.width, size.height,
                     CVPixelBufferGetWidthOfPlane(pixel, 0), CVPixelBufferGetHeightOfPlane(pixel, 0),
                     camperf_ms(t_tag1 - t_tag0), camperf_ms(t_got - t_tag1),
                     camperf_ms(t_p1 - t_p0), camperf_ms(t_f1 - t_p1),
                     camperf_ms(t_e1 - t_e0), camperf_ms(t_got - captureMono),
-                    camperf_ms(t_e1 - captureMono), perfNowCm);
+                    camperf_ms(t_e1 - captureMono), perfNowCm, perfDropped,
+                    __atomic_load_n(&idroidPreviewProduced, __ATOMIC_RELAXED),
+                    __atomic_load_n(&idroidPreviewConsumed, __ATOMIC_RELAXED));
           }
           if (output == outputs.firstObject)
             count++;
