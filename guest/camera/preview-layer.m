@@ -123,7 +123,7 @@ static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id in
     CMTime cmNow0 = CMClockGetTime(CMClockGetHostTimeClock());
     double age0 = CMTIME_IS_VALID(sbPts0)
                       ? CMTimeGetSeconds(CMTimeSubtract(cmNow0, sbPts0)) * 1000.0 : -1.0;
-    if (nv12 && age0 > 280.0 && renderLastNs && t0 - renderLastNs < 5000000000LL) {
+    if (nv12 && age0 > 400.0 && renderLastNs && t0 - renderLastNs < 5000000000LL) {
       ++renderSkipped;
       if (renderSkipped <= 5 || (renderSkipped % 50) == 0)
         camperf("PC skip n=%lld age=%.0f mono=%lld", renderSkipped, age0, t0);

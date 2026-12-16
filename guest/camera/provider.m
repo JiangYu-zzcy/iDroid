@@ -648,8 +648,8 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
     capacity = 8 + MAX((size_t)sizes[0].width * sizes[0].height,
                        (size_t)sizes[1].width * sizes[1].height) * 3 / 2;
     buf = malloc(capacity);
-    int64_t first = 0;
-    CMTime base = kCMTimeInvalid;
+    static int64_t clockOffsetNs = 0;
+    static bool clockOffsetSet = false;
     while (buf) {
       uint8_t tag = 0;
       long long t_tag0 = camperf_ns();
@@ -712,11 +712,17 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
       if (!active) break;
       int64_t timestamp;
       memcpy(&timestamp, buf, sizeof(timestamp));
-      if (!first) {
-        first = timestamp;
-        base = CMClockGetTime(CMClockGetHostTimeClock());
+      // Map the Android sensor timestamp into the guest CLOCK_MONOTONIC domain. The smallest
+      // observed (receive - sensor) offset is the clock-domain offset plus the minimum
+      // pipeline delay; anchoring the first frame's receive time instead would add that
+      // frame's startup delay (hundreds of ms) to every later pts.
+      int64_t clockOff = (int64_t)t_got - timestamp;
+      if (!clockOffsetSet || clockOff < clockOffsetNs) {
+        clockOffsetNs = clockOff;
+        clockOffsetSet = true;
       }
-      CMTime pts = CMTimeAdd(base, CMTimeMake(timestamp - first, 1000000000));
+      int64_t captureMono = timestamp + clockOffsetNs;
+      CMTime pts = CMTimeMake(captureMono, 1000000000);
       long long perfNowCm = CMClockGetTime(CMClockGetHostTimeClock()).value;
       @autoreleasepool {
         NSMutableDictionary *metadata = [NSMutableDictionary dictionary];
@@ -770,8 +776,8 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
                     CVPixelBufferGetWidthOfPlane(pixel, 0), CVPixelBufferGetHeightOfPlane(pixel, 0),
                     camperf_ms(t_tag1 - t_tag0), camperf_ms(t_got - t_tag1),
                     camperf_ms(t_p1 - t_p0), camperf_ms(t_f1 - t_p1),
-                    camperf_ms(t_e1 - t_e0), camperf_ms(t_got - timestamp),
-                    camperf_ms(t_e1 - timestamp), perfNowCm);
+                    camperf_ms(t_e1 - t_e0), camperf_ms(t_got - captureMono),
+                    camperf_ms(t_e1 - captureMono), perfNowCm);
           }
           if (output == outputs.firstObject)
             count++;
