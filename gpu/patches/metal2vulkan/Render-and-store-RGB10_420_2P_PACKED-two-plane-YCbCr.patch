@@ -33,14 +33,14 @@ Signed-off-by: ZhuanZhuCiYuan <zhuanzhuciyuan@aliyun.com>
  crates/metal2vulkan/src/lower/sampler/emit.rs |   2 +-
  .../metal2vulkan/src/lower/sampler/planes.rs  |   3 +-
  crates/metal2vulkan/src/lower/texture/emit.rs |   2 +-
- .../metal2vulkan/src/lower/texture/planes.rs  | 323 +++++++++++++++++-
- crates/metal2vulkan/src/metal/format/mod.rs   |  76 +++--
+ .../metal2vulkan/src/lower/texture/planes.rs  | 325 +++++++++++++++++-
+ crates/metal2vulkan/src/metal/format/mod.rs   |  76 ++--
  .../metal2vulkan/src/metal/format/planes.rs   |  12 +-
  crates/metal2vulkan/src/metal/format/tests.rs |  34 +-
  crates/metal2vulkan/src/pipeline/own.rs       |   7 +-
  .../metal2vulkan/src/pipeline/own/samples.rs  | 253 +++++++++++++-
  crates/metal2vulkan/tests/api_signatures.tsv  |   3 +
- 17 files changed, 801 insertions(+), 103 deletions(-)
+ 17 files changed, 803 insertions(+), 103 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/own.rs b/crates/metal2vulkan-runtime/src/own.rs
 index 5a1dc57dd883f8cf6fbc99ccb627e42b793a566f..ea99aaeebd16b7a80b1efa234ab0c3df4c16844f 100644
@@ -476,7 +476,7 @@ index cbe603b1aae3c22e83cb1c3d6a26cc246e46cec3..924e3c741d476b454462912349957ba1
          false => texel,
      };
 diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulkan/src/lower/texture/planes.rs
-index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3abaceded1 100644
+index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..486202f552bf7d2214d964e97a60e1e1bf37b0de 100644
 --- a/crates/metal2vulkan/src/lower/texture/planes.rs
 +++ b/crates/metal2vulkan/src/lower/texture/planes.rs
 @@ -140,6 +140,15 @@ pub(crate) const HANDLE_COLUMNS_WHOLE: u32 = 1 << (HANDLE_WORD_SHIFT + 5);
@@ -556,7 +556,7 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
      let matrix = fb.binary(BinOp::BitwiseAnd, matrix, three)?;
 +    let packed = {
 +        let mut read = None;
-+        for (f, is) in formats.iter().filter(|(f, _)| f.packed) {
++        for (_f, is) in formats.iter().filter(|(f, _)| f.packed) {
 +            read = Some(match read {
 +                None => *is,
 +                Some(r) => fb.binary(BinOp::LogicalOr, r, *is)?,
@@ -658,7 +658,7 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
          // Where neither axis clamps, the luma plane's sample is the device's own.
          let y = match (s.clamp, t.clamp) {
              (Flag::Known(false), Flag::Known(false)) => fb.composite_extract(native, &[0])?,
-@@ -1413,6 +1479,61 @@ pub(crate) fn sampled(
+@@ -1413,6 +1479,62 @@ pub(crate) fn sampled(
              },
          )
      };
@@ -713,14 +713,15 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
 +            Flag::Read(p) => {
 +                let packed_value = packed_linear(fb)?;
 +                let native_value = native_linear(fb)?;
-+                fb.select(splat(fb, p, 4)?, packed_value, native_value)
++                let splat = splat(fb, p, 4)?;
++                fb.select(splat, packed_value, native_value)
 +            }
 +        }
 +    };
      either(fb, flags.nearest, 4, nearest, linear)
  }
  
-@@ -1449,6 +1570,142 @@ fn codes(fb: &mut FunctionBuilder<'_>, v: SValue, n: u8, eight: Flag) -> BResult
+@@ -1449,6 +1571,142 @@ fn codes(fb: &mut FunctionBuilder<'_>, v: SValue, n: u8, eight: Flag) -> BResult
      }
  }
  
@@ -863,7 +864,7 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
  /// The chroma plane's columns (or rows) texel `t` (a `u32`) reads on an axis of `n` chroma
  /// texels: where the plane halves the axis (`halved`), `t / 2`, and the one after it for an odd
  /// `t`, before it for an even `t`, clamped; else `t` twice, the pair at its own column (or row).
-@@ -1488,24 +1745,38 @@ fn chroma_axis(
+@@ -1488,24 +1746,38 @@ fn chroma_axis(
  pub(crate) fn texel(
      fb: &mut FunctionBuilder<'_>,
      held: &Held,
@@ -909,7 +910,7 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
      let columns = held.flag(
          fb,
          |f| matches!(f.subsampling.halved(), [true, _]),
-@@ -1523,9 +1794,24 @@ pub(crate) fn texel(
+@@ -1523,9 +1795,25 @@ pub(crate) fn texel(
      let mut sum = lanes(fb, u, &[8; 2])?;
      for (column, line, weight) in [(x0, y0, 9), (x1, y0, 3), (x0, y1, 3), (x1, y1, 1)] {
          let site = fb.composite_construct(uv2, &[column, line])?;
@@ -931,13 +932,14 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
 +                let packed = packed_pair_at(fb, chroma, column, line)?;
 +                let packed = fb.composite_construct(uv2, &packed)?;
 +                let direct = direct(fb)?;
-+                fb.select(splat(fb, p, 2)?, packed, direct)?
++                let splat = splat(fb, p, 2)?;
++                fb.select(splat, packed, direct)?
 +            }
 +        };
          let k = lanes(fb, u, &[weight; 2])?;
          let c = fb.binary(BinOp::IMul, c, k)?;
          sum = fb.binary(BinOp::IAdd, sum, c)?;
-@@ -1645,6 +1931,7 @@ pub(crate) fn read(
+@@ -1645,6 +1933,7 @@ pub(crate) fn read(
      cx: &mut EmitCx<'_>,
      fb: &mut FunctionBuilder<'_>,
      bound: Bound,
@@ -945,7 +947,7 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
      (at, ops): (SValue, &ImageOperands),
      native: SValue,
  ) -> BResult<SValue> {
-@@ -1654,7 +1941,7 @@ pub(crate) fn read(
+@@ -1654,7 +1943,7 @@ pub(crate) fn read(
      let alpha = held.clone();
      let v = branched(cx, fb, held, native, move |cx, fb, held| {
          let chroma = chroma_image(cx, fb, bound)?;
@@ -954,7 +956,7 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
      })?;
      let ops = *ops;
      let plane = move |cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>| {
-@@ -1700,7 +1987,7 @@ mod tests {
+@@ -1700,7 +1989,7 @@ mod tests {
  
      /// The two-plane formats whose handles carry shape bits: those held as their planes and those
      /// the next to be held, by raw value.
@@ -963,7 +965,7 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
          (PixelFormat::YCBCR104202P, 0),
          (PixelFormat::YCBCR84202P, 1 << 19),
          (PixelFormat::RGB84202P, 1 << 19 | 1 << 22),
-@@ -1709,6 +1996,7 @@ mod tests {
+@@ -1709,6 +1998,7 @@ mod tests {
              1 << 19 | 1 << 20 | 1 << 21 | 1 << 22,
          ),
          (PixelFormat::YCBCR84442P, 1 << 19 | 1 << 20 | 1 << 21),
@@ -971,7 +973,7 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3a
      ];
  
      /// The shape bits of each format are the ruled ones: bit 19 for byte codes, 20 for chroma rows
-@@ -1730,6 +2018,7 @@ mod tests {
+@@ -1730,6 +2020,7 @@ mod tests {
          assert_eq!(vector(PixelFormat::RGB84202P), 0x3049_0005);
          assert_eq!(vector(PixelFormat::RGB84442P), 0x3079_0005);
          assert_eq!(vector(PixelFormat::YCBCR84442P), 0x3039_0005);
