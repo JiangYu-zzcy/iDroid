@@ -749,6 +749,8 @@ final class CameraLink implements Closeable {
                         CaptureRequest.Builder cancel = builder(CameraDevice.TEMPLATE_PREVIEW);
                         cancel.addTarget(reader.getSurface());
                         cancel.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
+                        cancel.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                                CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_CANCEL);
                         s.capture(cancel.build(), null, handler);
                         s.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
                     } catch (CameraAccessException | IllegalStateException e) { /* keep preview running */ }
