@@ -266,12 +266,16 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 				"Default": 8, "RealTime": 24, "WriteCombine": 4,
 			}
 		}
+		// The Camera2 stream provides SDR NV12 only (420v/420f). Turning wide colour off
+		// keeps cameracaptured on its standard-gamut preview path instead of loading the
+		// wide-colour StyleEngine compute pipeline (which needs argument-buffer texture
+		// handles the current Vulkan translator refuses) and 10-bit intermediates.
 		for _, k := range []string{
 			"BackgroundBlurSupported", "BackgroundReplacementSupported",
 			"ReactionEffectsSupported", "StudioLightingSupported",
 			"smartCameraSupported", "softISPSupported",
 			"livePhotoVitalityScoringSupported", "objectDetectionSupported",
-			"faceTrackingSupported",
+			"faceTrackingSupported", "wideColorSupported",
 		} {
 			if _, ok := common[k]; ok {
 				common[k] = false

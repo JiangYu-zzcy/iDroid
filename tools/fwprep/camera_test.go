@@ -30,6 +30,7 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 			"BackgroundBlurSupported":              true,
 			"SemanticRenderingVersion":             3,
 			"softISPSupported":                     true,
+			"wideColorSupported":                   true,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -108,7 +109,7 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 	}
 	common := got["AVCaptureDeviceCommonSettings"].(map[string]any)
 	pools := common["initialMemoryPoolSizeDistributionsMB"].(map[string]any)
-	if pools["RealTime"] != uint64(24) || common["BackgroundBlurSupported"] != false || common["SemanticRenderingVersion"] != uint64(0) {
+	if pools["RealTime"] != uint64(24) || common["BackgroundBlurSupported"] != false || common["SemanticRenderingVersion"] != uint64(0) || common["wideColorSupported"] != false {
 		t.Fatalf("common camera settings not trimmed: %#v", common)
 	}
 	for _, class := range []string{"AppleCamera", "AppleM2ScalerCSCDriver"} {
