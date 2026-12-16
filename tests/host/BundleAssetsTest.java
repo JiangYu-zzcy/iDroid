@@ -201,6 +201,29 @@ public final class BundleAssetsTest {
                     BundleAssetsTest::setPosix, stamp) == 2);
             check(java.util.Arrays.equals(plistV2, Files.readAllBytes(stampedPlist.toPath())));
 
+            // 11. Empty and multi-read entries; a difference in only the last byte still needs replacement.
+            byte[] payload = new byte[65537];
+            new java.util.Random(75).nextBytes(payload);
+            File blocks = tmp.resolve("blocks").toFile();
+            try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(cleanApk))) {
+                ZipEntry empty = new ZipEntry("assets/test/empty");
+                empty.setMethod(ZipEntry.STORED);
+                empty.setSize(0);
+                empty.setCrc(0);
+                zos.putNextEntry(empty);
+                zos.closeEntry();
+                addEntry(zos, "assets/test/data", payload);
+            }
+            check(BundleAssets.install(cleanApk, "assets/test/", blocks, false) == 2);
+            check(Files.size(blocks.toPath().resolve("empty")) == 0);
+            Path data = blocks.toPath().resolve("data");
+            byte[] changed = Files.readAllBytes(data);
+            check(java.util.Arrays.equals(payload, changed));
+            changed[changed.length - 1] ^= 1;
+            Files.write(data, changed);
+            check(BundleAssets.install(cleanApk, "assets/test/", blocks, false) == 2);
+            check(java.util.Arrays.equals(payload, Files.readAllBytes(data)));
+
             System.out.println("BundleAssetsTest passed: fresh, upgrade 0700/0600 repair, macOS layout, clip exec, traversal, stamp fast-skip");
         } finally {
             deleteTree(tmp);
