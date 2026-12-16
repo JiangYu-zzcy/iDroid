@@ -1396,10 +1396,38 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = host(mkfifo(hp, static_cast<mode_t>(a[1])));
       return true;
     case B_pathconf: case B_fpathconf: {
-      // _PC_LINK_MAX 1, NAME_MAX 4, PATH_MAX 5, PIPE_BUF 6, CASE_SENSITIVE 11, ...
-      static const int64_t kVals[] = {0, 32767, 255, 255, 255, 1024, 512, 1, 0, 0, 0, 1, 1, 64};
-      int64_t name = static_cast<int64_t>(a[1]);
-      *out = Sys::ok(name >= 0 && name < 14 ? static_cast<uint64_t>(kVals[name]) : 0);
+      struct stat st;
+      if (n == B_pathconf) {
+        if ((e = copy_in_path(a[0], gpath)) || (e = path::resolve(gpath, true, hp))) {
+          *out = Sys::fail(e);
+          return true;
+        }
+        if (stat(hp, &st)) {
+          int error = errno;
+          if (error != ENOENT || !synthetic_device(hp)) {
+            *out = Sys::fail(d::err(error));
+            return true;
+          }
+        }
+      } else if (fstat(static_cast<int>(a[0]), &st)) {
+        *out = Sys::fail(d::err(errno));
+        return true;
+      }
+      // Darwin unistd.h selector order. APFS values observed with pathconf
+      // on macOS, except that the guest filesystem is case-sensitive.
+      static constexpr int limits[] = {
+          -1, 32767, -1, -1, 255, 1024, 512, 200112, 200112, -1,  // through _PC_VDISABLE
+          255, 1, 1, 1, 0, 1, 1, 1, 56, 0,  // _PC_NAME_CHARS_MAX through _PC_PRIO_IO
+          4096, 65536, 4096, 4096, 255, 0, 56, 4096,  // through _PC_MIN_HOLE_SIZE
+      };
+      unsigned name = static_cast<unsigned>(a[1]);
+      // Pipes and sockets only have an atomic write limit (_PC_PIPE_BUF).
+      if (name >= std::size(limits) || limits[name] < 0 ||
+          (n == B_fpathconf && name != 6 &&
+           (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && is_anonymous_pipe(static_cast<int>(a[0]))))))
+        *out = Sys::fail(d::EINVAL_);
+      else
+        *out = Sys::ok(static_cast<uint64_t>(limits[name]));
       return true;
     }
     case B_getattrlist: case B_getattrlistat: case B_fgetattrlist: {

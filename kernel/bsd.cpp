@@ -1237,6 +1237,14 @@ std::atomic<int> g_ulock_waiters_lock{0};
 
 }  // namespace
 
+bool synthetic_device(const char* host_path) {
+  bool raw;
+  uint32_t rdev;
+  return !strcmp(host_path, torch::kDevice) || disk_node(host_path, &raw, &rdev, nullptr);
+}
+
+bool is_anonymous_pipe(int fd) { return anonymous_pipe(fd); }
+
 void reset_sync_after_fork() {
   bsd_aio::reset();
   memobj::reset_lock_after_fork();
