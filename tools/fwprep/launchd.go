@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v22\n"
+const launchdPruneVersion = "p1-2-v23\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -33,8 +33,13 @@ var launchdDisabledLabels = []string{
 	// its MachServices, a synchronous request to com.apple.fairplayd.versioned waits for an
 	// answer that never comes; locationd makes one on a queue its listener waits on, and
 	// every client asking locationd (Settings' Date & Time, Shortcuts) hangs with it.
+	// lskdd (FairPlay Live Streaming Key Delivery Daemon, gated on device-supports-gf2) hits
+	// the same lack of SEP/FairPlay: it exits 92 in a 1s crash loop while launchd keeps
+	// com.apple.lskdd.xpc registered, stalling mediaplaybackd on HLS setup until CoreMedia's
+	// 100s XPC watchdog kills it.
 	"com.apple.fairplayd.H2",
 	"com.apple.fairplayd.A2",
+	"com.apple.lskdd",
 	"com.apple.watchdogd",
 	"com.apple.DumpPanic",
 	"com.apple.dt.remotepairingdeviced",
