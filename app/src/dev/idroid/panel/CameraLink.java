@@ -109,6 +109,37 @@ final class CameraLink implements Closeable {
     private int sensorOrientation = 90;
     private Range<Integer> fpsRange;
     private MeteringRectangle[] meteringRegions;
+    private Integer lastAfState, lastAeState;
+    private Float lastFocusDistance;
+
+    /** Logs changed 3A state, lens focus distance and exposure; handler thread only. */
+    private void logResult(String what, TotalCaptureResult result) {
+        if (result == null) return;
+        Integer af = result.get(CaptureResult.CONTROL_AF_STATE);
+        Integer ae = result.get(CaptureResult.CONTROL_AE_STATE);
+        Float fd = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
+        boolean afCh = af != null && !af.equals(lastAfState);
+        boolean aeCh = ae != null && !ae.equals(lastAeState);
+        boolean fdCh = fd != null && (lastFocusDistance == null || Math.abs(fd - lastFocusDistance) > 0.02f);
+        if (!afCh && !aeCh && !fdCh) return;
+        lastAfState = af != null ? af : lastAfState;
+        lastAeState = ae != null ? ae : lastAeState;
+        if (fd != null) lastFocusDistance = fd;
+        Log.i("iDroidCamera", what + " af=" + af + " ae=" + ae + " fd=" + fd +
+              " lens=" + result.get(CaptureResult.LENS_STATE) +
+              " exp=" + result.get(CaptureResult.SENSOR_EXPOSURE_TIME) +
+              " iso=" + result.get(CaptureResult.SENSOR_SENSITIVITY));
+    }
+
+    private final CameraCaptureSession.CaptureCallback previewCallback = new CameraCaptureSession.CaptureCallback() {
+        @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest req, TotalCaptureResult result) {
+            logResult("frame", result);
+            checkStill(result, "frame");
+        }
+        @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req, CaptureFailure failure) {
+            Log.w("iDroidCamera", "preview request failed reason=" + (failure != null ? failure.getReason() : -1));
+        }
+    };
 
     CameraLink(Activity activity) throws IOException {
         this.activity = activity;
@@ -234,6 +265,15 @@ final class CameraLink implements Closeable {
                 activeArray = info.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
                 fpsRange = preferredFpsRange(info);
                 meteringRegions = null;
+                lastAfState = null; lastAeState = null; lastFocusDistance = null;
+                int[] afModes = info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+                int afFlags = 0;
+                if (afModes != null) for (int m : afModes) if (m >= 0 && m < 31) afFlags |= 1 << m;
+                Log.i("iDroidCamera", "chars id=" + id + " active=" + (activeArray != null ? activeArray.toShortString() : "null") +
+                      " orient=" + sensorOrientation + " zoom=" + zoom + " maxAf=" + info.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) +
+                      " maxAe=" + info.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) + " afModes=" + afFlags +
+                      " afDist=" + info.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) +
+                      " sensor=" + info.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE));
                 int degrees = mount == null ? 0 : (mount + 270) % 360;
                 Integer rotation = scalerRotation(info, degrees);
                 int softwareRotation = rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE
@@ -514,7 +554,35 @@ final class CameraLink implements Closeable {
         return best;
     }
 
+    // Handler thread only: a still capture waiting for AF/AE to settle.
+    private Client stillClient;
+    private int stillGeneration;
+    private boolean stillPending;
+    private Runnable stillTimeout;
+
+    /** Handler thread: finish a pending still once focus and exposure have settled. */
+    private void checkStill(TotalCaptureResult result, String source) {
+        if (!stillPending || result == null) return;
+        Integer af = result.get(CaptureResult.CONTROL_AF_STATE);
+        Integer ae = result.get(CaptureResult.CONTROL_AE_STATE);
+        boolean focused = af != null && (af == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED
+                || af == CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+                || af == CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED);
+        boolean aeOk = ae != null && (ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED
+                || ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED
+                || ae == CameraMetadata.CONTROL_AE_STATE_LOCKED);
+        if (!focused || !aeOk) return;
+        stillPending = false;
+        if (stillTimeout != null) handler.removeCallbacks(stillTimeout);
+        Log.i("iDroidCamera", "still ready from " + source + " af=" + af + " ae=" + ae);
+        takeStill(stillClient, stillGeneration);
+    }
+
     private CaptureRequest.Builder builder(int template) throws CameraAccessException {
+        return builder(template, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+    }
+
+    private CaptureRequest.Builder builder(int template, int afMode) throws CameraAccessException {
         CaptureRequest.Builder builder = camera.createCaptureRequest(template);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cameraRotation != null)
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
@@ -524,7 +592,7 @@ final class CameraLink implements Closeable {
         // video AF scans smoothly without the still-photo flash/hunting behaviour; a fixed
         // 30 fps range keeps frame spacing steady instead of dropping to 15-24 fps.
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
-        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        builder.set(CaptureRequest.CONTROL_AF_MODE, afMode);
         builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
         builder.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
@@ -546,9 +614,14 @@ final class CameraLink implements Closeable {
         if (closed || paused || current == null || session == null || reader == null || camera == null) return;
         Rect array = activeArray;
         if (array == null || array.width() <= 0 || array.height() <= 0) return;
-        float ur = Math.max(0f, Math.min(1f, u));
         // The guest Camera app shows a 4:3 portrait viewfinder spanning the panel width,
-        // starting about 8.5% down the panel (from the 702 device screenshot layout).
+        // starting about 8.5% down the panel. Taps on the shutter, zoom row and mode selector
+        // must not move the focus/exposure point; only taps inside the viewfinder do.
+        if (v < 0.085f || v > 0.700f) {
+            Log.i("iDroidCamera", "tap ignored outside viewfinder " + u + "," + v);
+            return;
+        }
+        float ur = Math.max(0f, Math.min(1f, u));
         float vr = Math.max(0f, Math.min(1f, (v - 0.085f) / 0.615f));
         if (current.front) ur = 1f - ur;
         float us, vs;
@@ -565,13 +638,46 @@ final class CameraLink implements Closeable {
                           Math.min(array.width() - 1, cx + half), Math.min(array.height() - 1, cy + half));
         try {
             meteringRegions = new MeteringRectangle[]{new MeteringRectangle(r, 1000)};
-            CaptureRequest.Builder trigger = builder(CameraDevice.TEMPLATE_PREVIEW);
+            // In CONTINUOUS_VIDEO a trigger only locks the current lens position without scanning.
+            // Use AUTO mode for the tap scan: CANCEL clears any old lock, then START performs a
+            // real AF scan at the tapped AF region, and the AUTO repeating request holds the lock.
+            CaptureRequest.Builder repeatBuilder = builder(CameraDevice.TEMPLATE_PREVIEW,
+                    CaptureRequest.CONTROL_AF_MODE_AUTO);
+            repeatBuilder.addTarget(reader.getSurface());
+            CaptureRequest.Builder cancel = builder(CameraDevice.TEMPLATE_PREVIEW,
+                    CaptureRequest.CONTROL_AF_MODE_AUTO);
+            cancel.addTarget(reader.getSurface());
+            cancel.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
+            CaptureRequest.Builder trigger = builder(CameraDevice.TEMPLATE_PREVIEW,
+                    CaptureRequest.CONTROL_AF_MODE_AUTO);
             trigger.addTarget(reader.getSurface());
-            trigger.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
             trigger.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
-            Log.i("iDroidCamera", "tap focus " + u + "," + v + " -> sensor " + r.toShortString());
-            session.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
-            session.capture(trigger.build(), null, handler);
+            Log.i("iDroidCamera", "tap focus " + u + "," + v + " -> sensor " + r.toShortString() +
+                  " active " + (array != null ? array.toShortString() : "null") + " orient " + sensorOrientation +
+                  " front " + current.front + " zoom " + zoomRatio);
+            final CaptureRequest repeat = repeatBuilder.build();
+            final CaptureRequest cancelRequest = cancel.build();
+            session.setRepeatingRequest(repeat, previewCallback, handler);
+            session.capture(cancelRequest, new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest req, TotalCaptureResult result) {
+                    logResult("tap cancel", result);
+                }
+                @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req, CaptureFailure failure) {
+                    Log.w("iDroidCamera", "tap cancel failed reason=" + (failure != null ? failure.getReason() : -1));
+                }
+            }, handler);
+            session.capture(trigger.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest req, long ts, long frame) {
+                    Log.i("iDroidCamera", "tap trigger started frame=" + frame);
+                }
+                @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest req, TotalCaptureResult result) {
+                    logResult("tap trigger", result);
+                    lastFocusDistance = null;
+                }
+                @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req, CaptureFailure failure) {
+                    Log.w("iDroidCamera", "tap trigger failed reason=" + (failure != null ? failure.getReason() : -1));
+                }
+            }, handler);
         } catch (CameraAccessException | IllegalStateException e) {
             Log.w("iDroidCamera", "tap focus failed", e);
         }
@@ -758,6 +864,13 @@ final class CameraLink implements Closeable {
                 final int seq = perfSeq.incrementAndGet(), drops = perfDrop.get();
                 final boolean dir = isDirect;
                 final int head = frame[0];
+                int luma = -1;
+                if (tag == 0) {
+                    long sum = 0; int cnt = 0;
+                    for (int i = payload; i < payload + width * height; i += 211) { sum += frame[i] & 0xff; cnt++; }
+                    if (cnt > 0) luma = (int) (sum / cnt);
+                }
+                final int lum = luma;
                 sending = true;
                 sender.post(() -> {
                     long w0 = SystemClock.elapsedRealtimeNanos();
@@ -768,10 +881,10 @@ final class CameraLink implements Closeable {
                     } catch (IOException e) { failed = true; disconnect(client.socket); }
                     long w1 = SystemClock.elapsedRealtimeNanos();
                     Log.i("iDroidCamPerf", String.format(Locale.US,
-                            "A tag=%d n=%d drop=%d gap=%.1f age=%.1f copy=%.1f queue=%.1f write=%.1f dir=%s head=%d %dx%d ts=%d mono=%d fail=%b",
+                            "A tag=%d n=%d drop=%d gap=%.1f age=%.1f copy=%.1f queue=%.1f write=%.1f dir=%s head=%d %dx%d ts=%d mono=%d luma=%d fail=%b",
                             tag, seq, drops, gap / 1e6, (acq - ts) / 1e6, copy / 1e6,
                             Math.max(0, (w0 - acq - copy)) / 1e6, (w1 - w0) / 1e6,
-                            dir ? "direct" : "java", head, width, height, ts, w1, failed));
+                            dir ? "direct" : "java", head, width, height, ts, w1, lum, failed));
                     handler.post(() -> {
                         sending = false;
                         if (tag == 1) onImageAvailable(source);
@@ -783,12 +896,24 @@ final class CameraLink implements Closeable {
     }
 
     private void captureStill(Client client) {
-        if (current != client || activeClient != client || session == null) return;
-        if (stillReader == null) { client.pendingPreviewShots++; return; }
+        if (current != client || activeClient != client || session == null) { Log.i("iDroidCamera", "captureStill ignored"); return; }
+        if (stillReader == null) { client.pendingPreviewShots++; Log.i("iDroidCamera", "captureStill preview fallback"); return; }
+        if (stillPending) { Log.i("iDroidCamera", "captureStill already pending"); return; }
+        Log.i("iDroidCamera", "captureStill start");
         // Lock focus/exposure on the preview first so the still is in focus. The trigger
         // request also keeps the repeating preview running; a timeout falls back to taking
         // the photo anyway rather than losing the shutter.
         final int opened = generation;
+        stillClient = client;
+        stillGeneration = opened;
+        stillPending = true;
+        if (stillTimeout != null) handler.removeCallbacks(stillTimeout);
+        stillTimeout = () -> {
+            if (!stillPending) return;
+            stillPending = false;
+            Log.w("iDroidCamera", "captureStill pre-capture timeout; taking still");
+            takeStill(client, opened);
+        };
         try {
             CaptureRequest.Builder pre = builder(CameraDevice.TEMPLATE_PREVIEW);
             pre.addTarget(reader.getSurface());
@@ -796,44 +921,42 @@ final class CameraLink implements Closeable {
             pre.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
             pre.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START);
             session.capture(pre.build(), new CameraCaptureSession.CaptureCallback() {
-                private boolean fired;
-                private long started;
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest req, long ts, long frame) {
-                    if (started == 0) started = SystemClock.elapsedRealtime();
+                    Log.i("iDroidCamera", "still pre started");
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest req,
                                                          TotalCaptureResult result) {
-                    if (fired) return;
-                    Integer af = result.get(CaptureResult.CONTROL_AF_STATE);
-                    Integer ae = result.get(CaptureResult.CONTROL_AE_STATE);
-                    boolean locked = af != null && (af == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED
-                            || af == CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
-                    boolean aeOk = ae != null && (ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED
-                            || ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED
-                            || ae == CameraMetadata.CONTROL_AE_STATE_LOCKED);
-                    boolean timeout = started != 0 && SystemClock.elapsedRealtime() - started > 1200;
-                    if ((locked && aeOk) || timeout) {
-                        fired = true;
-                        takeStill(client, opened);
-                    }
+                    logResult("still pre", result);
+                    checkStill(result, "pre");
+                }
+                @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req, CaptureFailure failure) {
+                    Log.w("iDroidCamera", "still pre failed reason=" + (failure != null ? failure.getReason() : -1));
                 }
             }, handler);
-        } catch (CameraAccessException | IllegalStateException e) { takeStill(client, opened); }
+            handler.postDelayed(stillTimeout, 1300);
+        } catch (CameraAccessException | IllegalStateException e) { Log.w("iDroidCamera", "captureStill failed", e); stillPending = false; takeStill(client, opened); }
     }
 
     private void takeStill(Client client, int expectedGeneration) {
-        if (current != client || activeClient != client || session == null) return;
-        if (generation != expectedGeneration) return;
-        if (stillReader == null) { client.pendingPreviewShots++; return; }
+        if (current != client || activeClient != client || session == null) { Log.i("iDroidCamera", "takeStill ignored"); return; }
+        if (generation != expectedGeneration) { Log.i("iDroidCamera", "takeStill stale generation"); return; }
+        if (stillReader == null) { client.pendingPreviewShots++; Log.i("iDroidCamera", "takeStill preview fallback"); return; }
+        Log.i("iDroidCamera", "takeStill capture");
         try {
             CaptureRequest shot = request(CameraDevice.TEMPLATE_STILL_CAPTURE, stillReader.getSurface());
             session.capture(shot, new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest req, long ts, long frame) {
+                    Log.i("iDroidCamera", "takeStill started");
+                }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req,
                                                       CaptureFailure failure) {
+                    Log.w("iDroidCamera", "takeStill failed reason=" + (failure != null ? failure.getReason() : -1));
                     if (!paused && !lost) disconnect(client.socket);
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest req,
                                                          TotalCaptureResult result) {
+                    logResult("takeStill", result);
+                    Log.i("iDroidCamera", "takeStill completed");
                     // Leave the locked state so continuous AF resumes for the preview.
                     try {
                         CaptureRequest.Builder cancel = builder(CameraDevice.TEMPLATE_PREVIEW);
@@ -842,11 +965,11 @@ final class CameraLink implements Closeable {
                         cancel.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
                                 CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_CANCEL);
                         s.capture(cancel.build(), null, handler);
-                        s.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
+                        s.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), previewCallback, handler);
                     } catch (CameraAccessException | IllegalStateException e) { /* keep preview running */ }
                 }
             }, handler);
-        } catch (CameraAccessException | IllegalStateException e) { lose(); }
+        } catch (CameraAccessException | IllegalStateException e) { Log.w("iDroidCamera", "takeStill failed", e); lose(); }
     }
 
     /** Camera handler only. The camera is gone or was not to be had: ask again shortly, and
@@ -868,6 +991,8 @@ final class CameraLink implements Closeable {
 
     private void releaseCamera() {
         generation++;
+        stillPending = false;
+        if (stillTimeout != null) { handler.removeCallbacks(stillTimeout); stillTimeout = null; }
         activeClient = null;
         meteringRegions = null;
         activeArray = null;

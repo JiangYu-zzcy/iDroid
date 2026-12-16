@@ -96,7 +96,9 @@ final class GuestFiles {
 
     private static void camera(Context c, File root) {
         File staging = new File(c.getFilesDir(), "camera-provider");
-        boolean assetsChanged = differs(c, "assets/camera/", staging);
+        boolean assetsChanged;
+        try { assetsChanged = differs(c, "assets/camera/", staging); }
+        catch (IOException e) { assetsChanged = true; }
         if (copyCached(c, "assets/camera/", staging) == 0) return;
         try {
             // With a "Back Ultra Wide Camera": the back camera at its widest zoom (0.6x on a Galaxy S24 Ultra).
