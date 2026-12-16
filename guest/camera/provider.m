@@ -427,8 +427,10 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
     NSMutableDictionary *props = [NSMutableDictionary dictionary];
     for (NSString *name in values)
       props[name] = [NSDictionary dictionary];
-    for (NSString *name in @[@"PixelSize", @"FocalLength", @"LensFNumber"])
-      if (state->properties[name]) props[name] = empty;
+    // Expose everything the prepared profile puts in iDroidLensProperties (the lens
+    // numbers plus sensor/module properties the capture pipeline reads).
+    for (NSString *name in state->properties)
+      if ([name isKindOfClass:[NSString class]]) props[name] = empty;
     pthread_mutex_unlock(&state->lock);
     if (torch_host_has_flash(state))
       props[@"TorchLevel"] = [NSDictionary dictionary];
