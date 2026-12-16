@@ -1,0 +1,1529 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZhuanZhuCiYuan <zhuanzhuciyuan@aliyun.com>
+Date: Wed, 16 Dec 2026 08:30:12 +0800
+Subject: [PATCH] Render and store RGB10_420_2P_PACKED two-plane YCbCr
+
+Hold RGB10_420_2P_PACKED's planes as RGBA8Unorm word images, one texel a
+little-endian 32-bit word of three 10-bit codes. The texture word's low
+three bits carry the surface width modulo 6 (the code formats' border
+texel bits are never read, as their addressing clamps to the edge), and a
+heap handle carries the same residue at its width bits, so shader lowering
+recovers the logical luma and chroma sizes from the word plane images.
+Extend plane lowering to fetch, decode, address and linearly filter packed
+words, and make the format a render target: it renders through the
+existing RGBA16Float backing, and new packed load/store draws fetch the
+words, quantize the clamped half channels to 10-bit codes, average 4:2:0
+chroma over clamped 2 x 2 groups, and write words as RGBA8_UNORM bytes.
+Only the 4:2:0 code format renders; the 4:2:2 and 4:4:4 code formats stay
+pass-refused. Add a runtime clear/store test and format/API surface
+updates. ArgumentBufferTextures, StorageTextureFormat and
+rwppCornerResponseShort remain outside this patch.
+
+SEMANTICS_VERSION 2472 -> 2473, RUNTIME_VERSION 2623 -> 2624.
+
+Signed-off-by: ZhuanZhuCiYuan <zhuanzhuciyuan@aliyun.com>
+---
+ crates/metal2vulkan-runtime/src/own.rs        |  12 +-
+ crates/metal2vulkan-runtime/src/pass.rs       |  14 +-
+ .../src/render_encoder.rs                     |  47 ++-
+ .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
+ .../src/tests/ycbcr_render.rs                 |  71 ++++
+ crates/metal2vulkan-runtime/src/texture.rs    |  40 ++-
+ crates/metal2vulkan/src/cache/mod.rs          |   4 +-
+ crates/metal2vulkan/src/lower/sampler/emit.rs |   2 +-
+ .../metal2vulkan/src/lower/sampler/planes.rs  |   3 +-
+ crates/metal2vulkan/src/lower/texture/emit.rs |   2 +-
+ .../metal2vulkan/src/lower/texture/planes.rs  | 323 +++++++++++++++++-
+ crates/metal2vulkan/src/metal/format/mod.rs   |  76 +++--
+ .../metal2vulkan/src/metal/format/planes.rs   |  12 +-
+ crates/metal2vulkan/src/metal/format/tests.rs |  34 +-
+ crates/metal2vulkan/src/pipeline/own.rs       |   7 +-
+ .../metal2vulkan/src/pipeline/own/samples.rs  | 253 +++++++++++++-
+ crates/metal2vulkan/tests/api_signatures.tsv  |   3 +
+ 17 files changed, 801 insertions(+), 103 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/own.rs b/crates/metal2vulkan-runtime/src/own.rs
+index 5a1dc57dd883f8cf6fbc99ccb627e42b793a566f..ea99aaeebd16b7a80b1efa234ab0c3df4c16844f 100644
+--- a/crates/metal2vulkan-runtime/src/own.rs
++++ b/crates/metal2vulkan-runtime/src/own.rs
+@@ -198,8 +198,8 @@ impl OwnKernels {
+         }
+     }
+ 
+-    /// Fullscreen helper pipeline for [`YCbCrDraw`] (`RGB8_444_2P` and `RGB8_420_2P` render target
+-    /// load/store).
++    /// Fullscreen helper pipeline for [`YCbCrDraw`] (`RGB8_444_2P`, `RGB8_420_2P` and
++    /// `RGB10_420_2P_PACKED` render target load/store).
+     pub(crate) fn ycbcr_draw(&self, core: &Core, draw: YCbCrDraw) -> Result<vk::Pipeline, Error> {
+         let mut list = lock(&self.ycbcr);
+         if let Some(&(_, _, pipeline)) = list.iter().find(|(held, ..)| *held == draw) {
+@@ -247,6 +247,7 @@ impl OwnKernels {
+         let formats_load = [vk::Format::R16G16B16A16_SFLOAT];
+         let formats_luma = [vk::Format::R8_UNORM];
+         let formats_chroma = [vk::Format::R8G8_UNORM];
++        let formats_packed = [vk::Format::R8G8B8A8_UNORM];
+         let (attachments, formats, layout): (
+             &[vk::PipelineColorBlendAttachmentState],
+             &[vk::Format],
+@@ -255,7 +256,12 @@ impl OwnKernels {
+             YCbCrDraw::StoreRgb84442p => (&blends_store, &formats_store, core.layout),
+             YCbCrDraw::StoreRgb84202pLuma => (&blends_load, &formats_luma, core.layout),
+             YCbCrDraw::StoreRgb84202pChroma => (&blends_load, &formats_chroma, core.layout),
+-            YCbCrDraw::LoadRgb84442p | YCbCrDraw::LoadRgb84202p => (
++            YCbCrDraw::StoreRgb104202PackedLuma | YCbCrDraw::StoreRgb104202PackedChroma => {
++                (&blends_load, &formats_packed, core.layout)
++            }
++            YCbCrDraw::LoadRgb84442p
++            | YCbCrDraw::LoadRgb84202p
++            | YCbCrDraw::LoadRgb104202Packed => (
+                 &blends_load,
+                 &formats_load,
+                 core.planes_layout.unwrap_or(core.layout),
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index a55e866089c1faae19e3959ccde41f8872276705..20f3ddb912ebf554098a94cda71fd5a4470ae504 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -792,6 +792,9 @@ pub(crate) struct YCbCrTarget {
+     pub(crate) reach: [u32; 2],
+     /// Whether the store writes a half-size chroma plane in a separate draw.
+     pub(crate) halved: bool,
++    /// Whether the format's planes hold packed 32-bit words of three 10-bit codes
++    /// (`RGB10_420_2P_PACKED`), which the load and store draws decode and encode.
++    pub(crate) packed: bool,
+     /// The load and optional separate chroma store pipelines.
+     pub(crate) loaded: vk::Pipeline,
+     pub(crate) chroma_store: Option<vk::Pipeline>,
+@@ -1144,10 +1147,9 @@ impl Pass {
+             // On an M4 Pro, with a 3 x 3 sibling, a clear of an 80 x 48 target of
+             // either format reaches 32 x 32. A 4:2:0 store also resamples the whole
+             // band, even where no fragment runs.
++            let extent = [t.texture.descriptor().width, t.texture.descriptor().height];
+             y.reach = std::array::from_fn(|axis| {
+-                self.area[axis]
+-                    .next_multiple_of(REACH)
+-                    .min(t.attachment.extent[axis])
++                self.area[axis].next_multiple_of(REACH).min(extent[axis])
+             });
+             let floats = t.texture.ycbcr_floats(device)?;
+             let (level, layer, layers) =
+@@ -1237,7 +1239,11 @@ impl Pass {
+                         chroma: chroma.clone(),
+                         planes,
+                         reach: [0; 2],
+-                        halved: pf == PixelFormat::RGB84202P,
++                        halved: matches!(
++                            pf,
++                            PixelFormat::RGB84202P | PixelFormat::RGB104202PPACKED
++                        ),
++                        packed: pf == PixelFormat::RGB104202PPACKED,
+                         loaded: vk::Pipeline::null(),
+                         chroma_store: None,
+                         load: c.load_action == LoadAction::Load,
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index d54029c563ada57dafd7e4cb0d17fe4598c15e00..c3ae4220216a7cbcfee86239d9ea5a063823bc19 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1269,35 +1269,47 @@ fn begin(
+         building.write_ring(&bytes)
+     };
+     for t in pass.colors.iter_mut().flatten() {
++        let backing = t.attachment.extent;
+         let Some(y) = t.ycbcr.as_deref_mut() else {
+             continue;
+         };
+         if y.load {
+-            y.loaded = own(if y.halved {
+-                YCbCrDraw::LoadRgb84202p
+-            } else {
+-                YCbCrDraw::LoadRgb84442p
++            y.loaded = own(match (y.packed, y.halved) {
++                (true, _) => YCbCrDraw::LoadRgb104202Packed,
++                (false, true) => YCbCrDraw::LoadRgb84202p,
++                (false, false) => YCbCrDraw::LoadRgb84442p,
+             })?;
+             let luma = y.element - crate::floor::TEXTURES;
+-            y.blocks[0] = block(luma, y.halved.then_some(y.planes[1].extent))?;
++            let bounds = match y.packed {
++                true => Some(backing),
++                false => y.halved.then_some(y.planes[1].extent),
++            };
++            y.blocks[0] = block(luma, bounds)?;
+             planes_in = true;
+         }
+         if y.store {
+-            if y.halved {
++            if y.packed {
++                y.stored = own(YCbCrDraw::StoreRgb104202PackedLuma)?;
++                y.chroma_store = Some(own(YCbCrDraw::StoreRgb104202PackedChroma)?);
++            } else if y.halved {
+                 y.stored = own(YCbCrDraw::StoreRgb84202pLuma)?;
+                 y.chroma_store = Some(own(YCbCrDraw::StoreRgb84202pChroma)?);
+             } else {
+                 y.stored = own(YCbCrDraw::StoreRgb84442p)?;
+             }
+-            y.blocks[1] = block(y.element, y.halved.then_some(y.planes[0].extent))?;
++            let bounds = match y.packed {
++                true => Some(backing),
++                false => y.halved.then_some(y.planes[0].extent),
++            };
++            y.blocks[1] = block(y.element, bounds)?;
+             wider_clear |= t.load == vk::AttachmentLoadOp::CLEAR && y.reach != pass.reach;
+         }
+     }
+     // Without the loop, the pass renders through render pass objects (`crate::render_pass`).
+     // On Adreno (`adreno_two_subpasses`), eligible inline passes defer choosing `own_inputs`
+     // (two subpasses) vs `no_inputs` (one subpass) until a draw actually needs in-place reads.
+-    let can_upgrade_own_inputs = !core.feedback_loop
+-        && crate::render_pass::can_defer_own_inputs(core, &pass, descriptor);
++    let can_upgrade_own_inputs =
++        !core.feedback_loop && crate::render_pass::can_defer_own_inputs(core, &pass, descriptor);
+     if !core.feedback_loop && !can_upgrade_own_inputs {
+         pass.objects = Some(crate::render_pass::begun(core, &pass, descriptor)?);
+     }
+@@ -6087,8 +6099,7 @@ impl RenderCommandEncoder {
+         if self.pass.objects.is_none() && !self.core.feedback_loop {
+             let building = (self.building.as_mut())
+                 .expect("an encoder holds its command buffer's recording until it ends");
+-            let objects =
+-                crate::render_pass::begun_for(building.device.core(), &self.pass, false)?;
++            let objects = crate::render_pass::begun_for(building.device.core(), &self.pass, false)?;
+             building.keep_render_pass(objects.held());
+             self.pass.objects = Some(objects);
+         }
+@@ -6472,7 +6483,7 @@ impl RenderCommandEncoder {
+                 let Some(y) = t.ycbcr.as_deref().filter(|y| y.store) else {
+                     continue;
+                 };
+-                let whole = y.reach == y.planes[0].extent;
++                let whole = y.packed || y.reach == y.planes[0].extent;
+                 let load = match whole {
+                     true => vk::AttachmentLoadOp::DONT_CARE,
+                     false => vk::AttachmentLoadOp::LOAD,
+@@ -6503,22 +6514,30 @@ impl RenderCommandEncoder {
+                         );
+                         building.count(Metric::OtherBarriers);
+                     }
++                    let luma_area = match y.packed {
++                        true => y.planes[0].extent,
++                        false => y.reach,
++                    };
+                     record_ycbcr_rendering(
+                         core,
+                         &mut building,
+                         self.command,
+                         Some((y.stored, y.blocks[1])),
+                         if y.halved { &planes[..1] } else { &planes },
+-                        y.reach,
++                        luma_area,
+                     );
+                     if let Some(chroma) = y.chroma_store {
++                        let chroma_area = match y.packed {
++                            true => y.planes[1].extent,
++                            false => y.reach.map(|n| n.div_ceil(2)),
++                        };
+                         record_ycbcr_rendering(
+                             core,
+                             &mut building,
+                             self.command,
+                             Some((chroma, y.blocks[1])),
+                             &planes[1..],
+-                            y.reach.map(|n| n.div_ceil(2)),
++                            chroma_area,
+                         );
+                         building.count(Metric::YCbCrStoreDraws);
+                     }
+diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
+index 39fc3e597f728fdee34205b7250415a11b2492e6..0104ea746a3fe968ae1ce16ce43494b14288cbc1 100644
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -1031,6 +1031,7 @@ labels! {
+     YcbcrPlanesMake = "ycbcr_planes_make",
+     YcbcrPlanesProbe = "ycbcr_planes_probe",
+     YcbcrPlanesRender420 = "ycbcr_planes_render_420",
++    YcbcrPlanesRenderPacked = "ycbcr_planes_render_packed",
+     YcbcrPlanesRenderSubsampled = "ycbcr_planes_render_subsampled",
+     YcbcrPlanesRenderTarget = "ycbcr_planes_render_target",
+     YcbcrPlanesUnrendered = "ycbcr_planes_unrendered",
+diff --git a/crates/metal2vulkan-runtime/src/tests/ycbcr_render.rs b/crates/metal2vulkan-runtime/src/tests/ycbcr_render.rs
+index 41ef67d8088d59eb9a9c43558e35a696971fdecd..1c521688c685c1c6f1e8e760a6504ba4cb45bfff 100644
+--- a/crates/metal2vulkan-runtime/src/tests/ycbcr_render.rs
++++ b/crates/metal2vulkan-runtime/src/tests/ycbcr_render.rs
+@@ -755,6 +755,77 @@ mod on_device {
+         });
+     }
+ 
++    /// A packed 10-bit 4:2:0 target over a 64 x 64 surface: a clear stores each 2 x 2 group's
++    /// clamped channels quantized to its 10-bit code, three codes little-endian to a 32-bit
++    /// word, the luma plane's green and the chroma plane's blue then red per pair, trailing
++    /// slots past the width zero. The pass stores through the RGBA16Float backing and the
++    /// runtime's packed store draws.
++    #[test]
++    fn every_device_renders_into_an_rgb10_420_2p_packed_texture() {
++        each_device(Label::YcbcrPlanesRenderPacked, |name, _, device| {
++            if !device.core().translator.profile().second_planes() {
++                println!("{name}: no second-plane array, no texture held as its planes");
++                return;
++            }
++            let index = IndexClass::Texture.range().start;
++            let _grant = device
++                .grant_indices(IndexClass::Texture, index, 1)
++                .expect("a grant");
++            let surface = surface(name, &device);
++            let pf = PixelFormat::RGB104202PPACKED;
++            let mut d = TextureDescriptor::new(TextureType::Type2D, pf, SIDE, SIDE);
++            d.usage = TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET;
++            let conversion = (YCbCrRange::Full, YCbCrMatrix::Bt601);
++            let texture = surface
++                .new_ycbcr_texture(&d, Some(index), [(0, PITCH), (CHROMA, PITCH)], conversion)
++                .unwrap_or_else(|e| panic!("{name}: {pf:?} target: {e}"));
++            let queue = device.new_command_queue(4).expect("a queue");
++            let mut pass = cleared(&texture);
++            let (cr, y, cb) = (204u32, 102u32, 51u32);
++            let v = |code: u32| f64::from(code) / 1023.0;
++            pass.color_attachments[0].clear_color = ClearColor::new(v(cr), v(y), v(cb), 1.0);
++            assert!(converts(&pass), "{name}: a stored pass's note");
++            assert_eq!(run(name, &device, &queue, &pass, |_| {}), [0, 2]);
++            let ptr = surface.contents().expect("Shared bytes").as_ptr();
++            let len = (CHROMA + PITCH * u64::from(SIDE)) as usize;
++            // SAFETY: the Shared buffer is no longer in flight.
++            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
++            let word_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
++            let code = |word: u32, slot: u32| (word >> (10 * slot)) & 0x3ff;
++            let pitch = PITCH as usize;
++            let chroma = CHROMA as usize;
++            for row in 0..SIDE {
++                for w in 0..22usize {
++                    let word = word_at(row as usize * pitch + 4 * w);
++                    for slot in 0..3 {
++                        let x = 3 * w + slot as usize;
++                        let want = if x < SIDE as usize { y } else { 0 };
++                        assert_eq!(code(word, slot), want, "{name}: luma ({x}, {row})");
++                    }
++                }
++            }
++            for row in 0..(SIDE / 2) {
++                for w in 0..22usize {
++                    let word = word_at(chroma + row as usize * pitch + 4 * w);
++                    for slot in 0..3 {
++                        let c = 3 * w + slot as usize;
++                        let want = if c < SIDE as usize {
++                            if c % 2 == 0 {
++                                cb
++                            } else {
++                                cr
++                            }
++                        } else {
++                            0
++                        };
++                        assert_eq!(code(word, slot), want, "{name}: chroma ({c}, {row})");
++                    }
++                }
++            }
++            println!("{name}: RGB10_420_2P_PACKED cleared to 10-bit packed codes");
++        });
++    }
++
+     /// Whether `result` is the refusal of a texture held as its planes that renders in no pass.
+     fn refused<T>(result: &Result<T, Error>) -> bool {
+         matches!(
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 4b5e777e292009aa54c5a8edcc4f14db205ad43f..eb0466db5b493149d4573bbe1e603f2134925e9a 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -317,7 +317,10 @@ struct Planes {
+ 
+ /// The formats held as their planes that render through a half-float image.
+ pub(crate) fn renders_planes(pf: PixelFormat) -> bool {
+-    matches!(pf, PixelFormat::RGB84442P | PixelFormat::RGB84202P)
++    matches!(
++        pf,
++        PixelFormat::RGB84442P | PixelFormat::RGB84202P | PixelFormat::RGB104202PPACKED
++    )
+ }
+ 
+ /// A two-plane RGB texture's image of floats ([`Planes`]'s `floats`), which a pass renders in the
+@@ -8801,9 +8804,9 @@ impl Buffer {
+             })
+         };
+         let [luma, chroma] = formats::plane_formats(pf).ok_or_else(gap)?;
+-        let halved = (formats::ycbcr_format(pf).ok_or_else(gap)?)
+-            .subsampling
+-            .halved();
++        let layout = formats::ycbcr_format(pf).ok_or_else(gap)?;
++        let halved = layout.subsampling.halved();
++        let packed = layout.packed;
+         let device = self.device();
+         let planes_gap = |cause| {
+             Err(Error::Unsupported(Gap::YCbCrPlanes {
+@@ -8841,6 +8844,18 @@ impl Buffer {
+             }));
+         }
+         let word = TextureWord::of_ycbcr(pf, d.swizzle, range, matrix).ok_or_else(gap)?;
++        // A packed 10-bit code texture's plane images hold one 32-bit word a texel, and the
++        // word's low three bits carry the texture's width modulo 6 (the codes' packed rows have
++        // `ceil(width / 3)` luma words and `ceil(2 * ceil(width / 2) / 3)` chroma words), which
++        // shader lowering uses to recover the logical width. The code formats' border texels are
++        // never read (they clamp to the edge), so the bits are free for plane-backed textures.
++        let word = match packed {
++            true => {
++                let TextureWord(w) = word;
++                TextureWord((w & !0b111) | (d.width % 6))
++            }
++            false => word,
++        };
+         // A two-plane RGB texture a pass may render, Metal's unknown usage included, renders
+         // through its image of floats, which the pass's end stores into the planes as their
+         // attachments (`crate::render_encoder`).
+@@ -8848,16 +8863,29 @@ impl Buffer {
+             true => TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET,
+             false => TextureUsage::SHADER_READ,
+         };
++        let chroma_width = d.width.div_ceil(1 + u32::from(halved[0]));
++        let chroma_height = d.height.div_ceil(1 + u32::from(halved[1]));
++        let (luma_width, luma_height, chroma_width, chroma_height) = match packed {
++            true => (
++                d.width.div_ceil(3),
++                d.height,
++                (2 * chroma_width).div_ceil(3),
++                chroma_height,
++            ),
++            false => (d.width, d.height, chroma_width, chroma_height),
++        };
+         let chroma = TextureDescriptor {
+             pixel_format: chroma,
+-            width: d.width.div_ceil(1 + u32::from(halved[0])),
+-            height: d.height.div_ceil(1 + u32::from(halved[1])),
++            width: chroma_width,
++            height: chroma_height,
+             usage: plane_usage,
+             ..d
+         };
+         let chroma = self.texture_over(&chroma, Reach::Views, planes[1], Unplaced::Copy, None)?;
+         let luma = TextureDescriptor {
+             pixel_format: luma,
++            width: luma_width,
++            height: luma_height,
+             usage: plane_usage,
+             ..d
+         };
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 8e537710783d3dc38de16129a3eaa6fb9fdd6ec1..fef4b97160c2cfef07bb7cf543716f09e05ce905 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2472;
++pub const SEMANTICS_VERSION: u32 = 2473;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 630;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2623;
++pub const RUNTIME_VERSION: u32 = 2624;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
+diff --git a/crates/metal2vulkan/src/lower/sampler/emit.rs b/crates/metal2vulkan/src/lower/sampler/emit.rs
+index e1c4c9e40b2e969a5ce0dc88588351a190645537..f790d8a9972adc99bcfa6823d71c7f7601f6d882 100644
+--- a/crates/metal2vulkan/src/lower/sampler/emit.rs
++++ b/crates/metal2vulkan/src/lower/sampler/emit.rs
+@@ -920,7 +920,7 @@ fn sampled_value_live(
+         // A 4:2:2 texture's decoded texel where the stage decodes one (`super::chroma`).
+         let x = super::chroma::sampled(cx, fb, s, image, x)?;
+         // A texture held as its planes: the texel converted from both (`super::planes`).
+-        let x = super::planes::fetched(cx, fb, s, image, at, x)?;
++        let x = super::planes::fetched(cx, fb, s, image, parts.img, at, x)?;
+         let x = live_or_zero(fb, live, x)?;
+         return texel_value(cx, fb, s, image, x);
+     }
+diff --git a/crates/metal2vulkan/src/lower/sampler/planes.rs b/crates/metal2vulkan/src/lower/sampler/planes.rs
+index e25e5d2bc8ae455993be83e97fdc2b0b47d1e73c..f036e3048d93b0bdf96fd420f94e0423bff6208d 100644
+--- a/crates/metal2vulkan/src/lower/sampler/planes.rs
++++ b/crates/metal2vulkan/src/lower/sampler/planes.rs
+@@ -204,6 +204,7 @@ pub(super) fn fetched(
+     fb: &mut FunctionBuilder<'_>,
+     s: &Sampling,
+     image: CombinedImage,
++    luma_image: SValue,
+     at: SValue,
+     native: SValue,
+ ) -> BResult<SValue> {
+@@ -217,7 +218,7 @@ pub(super) fn fetched(
+     let alpha = held.clone();
+     let v = planes::branched(cx, fb, held, native, move |cx, fb, held| {
+         let chroma = planes::chroma_image(cx, fb, bound)?;
+-        planes::texel(fb, held, (native, chroma), at)
++        planes::texel(fb, held, (luma_image, native, chroma), at)
+     })?;
+     // `RGB10A8_2P_XR10`'s alpha: its plane's texel at the fetched one, of the base level.
+     let plane = move |cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>| {
+diff --git a/crates/metal2vulkan/src/lower/texture/emit.rs b/crates/metal2vulkan/src/lower/texture/emit.rs
+index cbe603b1aae3c22e83cb1c3d6a26cc246e46cec3..924e3c741d476b454462912349957ba157152567 100644
+--- a/crates/metal2vulkan/src/lower/texture/emit.rs
++++ b/crates/metal2vulkan/src/lower/texture/emit.rs
+@@ -2002,7 +2002,7 @@ fn read_texel<'c>(
+             let texel = super::chroma::read(cx, fb, (bound, img), coord, &ops, texel)?;
+             // A texture held as its planes: the texel converted from both, where the function
+             // converts its texture (`super::planes`).
+-            super::planes::read(cx, fb, bound, (coord, &ops), texel)?
++            super::planes::read(cx, fb, bound, img, (coord, &ops), texel)?
+         }
+         false => texel,
+     };
+diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulkan/src/lower/texture/planes.rs
+index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..a2d4f762229f0f4e161ac1aa99567b3abaceded1 100644
+--- a/crates/metal2vulkan/src/lower/texture/planes.rs
++++ b/crates/metal2vulkan/src/lower/texture/planes.rs
+@@ -140,6 +140,15 @@ pub(crate) const HANDLE_COLUMNS_WHOLE: u32 = 1 << (HANDLE_WORD_SHIFT + 5);
+ /// the word's bit 6.
+ pub(crate) const HANDLE_CODES: u32 = 1 << (HANDLE_WORD_SHIFT + 6);
+ 
++/// With [`HANDLE_PLANES`] and [`HANDLE_PLANES_YCBCR`], a shape bit ([shape_bits]): the format's
++/// planes hold packed 32-bit words of three 10-bit codes. The place of the word's bit 7.
++pub(crate) const HANDLE_PACKED: u32 = 1 << (HANDLE_WORD_SHIFT + 7);
++
++/// A packed format's handle carries the surface width modulo 6 here (3 bits), which shader
++/// lowering uses to recover the logical luma and chroma widths from the word plane images'
++/// widths. The place of the word's bits 8-10, outside [`HANDLE_SHAPE`].
++pub(crate) const HANDLE_WIDTH_SHIFT: u32 = HANDLE_WORD_SHIFT + 8;
++
+ /// The marks of an `RGB10A8_2P_XR10` texture's handle: [`HANDLE_PLANES`] with the extended-range
+ /// mark, which `extended_unorm::handle_marks` sets where the function maps extended-range codes;
+ /// the handle keeps its word's bits 0-12. Its reader tests these two bits alone.
+@@ -147,12 +156,15 @@ pub(crate) const ALPHA_MARKS: u32 = HANDLE_PLANES | super::extended_unorm::HANDL
+ 
+ /// The shape bits, which with [`HANDLE_KIND`] tell the formats held as their planes apart.
+ pub(crate) const HANDLE_SHAPE: u32 =
+-    HANDLE_EIGHT | HANDLE_ROWS_WHOLE | HANDLE_COLUMNS_WHOLE | HANDLE_CODES;
++    HANDLE_EIGHT | HANDLE_ROWS_WHOLE | HANDLE_COLUMNS_WHOLE | HANDLE_CODES | HANDLE_PACKED;
+ 
+ const _: () = assert!(
+     HANDLE_SHAPE & (HANDLE_WORD << HANDLE_WORD_SHIFT) == HANDLE_SHAPE
+         && HANDLE_SHAPE & (HANDLE_KIND | HANDLE_FULL_RANGE | 0b11 << HANDLE_MATRIX_SHIFT) == 0
+-        && HANDLE_SHAPE.count_ones() == 4
++        && HANDLE_SHAPE.count_ones() == 5
++        && HANDLE_SHAPE & (0b111 << HANDLE_WIDTH_SHIFT) == 0
++        && (0b111 << HANDLE_WIDTH_SHIFT) & (HANDLE_WORD << HANDLE_WORD_SHIFT)
++            == 0b111 << HANDLE_WIDTH_SHIFT
+ );
+ 
+ const _: () = assert!(
+@@ -334,6 +346,10 @@ pub(crate) struct Held {
+     matrix: SValue,
+     formats: Vec<(YCbCrFormat, SValue)>,
+     alpha: SValue,
++    /// Whether the format's planes hold packed 32-bit words (`RGB10_420_2P_PACKED`).
++    packed: Flag,
++    /// The surface width modulo 6, for a packed format.
++    width_mod6: SValue,
+ }
+ 
+ impl Held {
+@@ -368,6 +384,15 @@ impl Held {
+     ) -> BResult<Flag> {
+         self.flag(fb, |f| f.bits == 8, among)
+     }
++
++    /// Whether the site's format holds packed words, in a branch for the formats `among`.
++    fn packed(
++        &self,
++        fb: &mut FunctionBuilder<'_>,
++        among: impl Fn(&YCbCrFormat) -> bool,
++    ) -> BResult<Flag> {
++        self.flag(fb, |f| f.packed, among)
++    }
+ }
+ 
+ /// Whether a two-plane format's texels read its codes themselves (`RGB*_2P`), not converted.
+@@ -400,6 +425,9 @@ pub(crate) fn shape_bits(f: &YCbCrFormat) -> u32 {
+     if reads_codes(f) {
+         bits |= HANDLE_CODES;
+     }
++    if f.packed {
++        bits |= HANDLE_PACKED;
++    }
+     bits
+ }
+ 
+@@ -500,6 +528,27 @@ pub(crate) fn held(
+     let shift = ku(fb, matrix_shift)?;
+     let matrix = fb.binary(BinOp::ShiftRightLogical, bits, shift)?;
+     let matrix = fb.binary(BinOp::BitwiseAnd, matrix, three)?;
++    let packed = {
++        let mut read = None;
++        for (f, is) in formats.iter().filter(|(f, _)| f.packed) {
++            read = Some(match read {
++                None => *is,
++                Some(r) => fb.binary(BinOp::LogicalOr, r, *is)?,
++            });
++        }
++        read.map_or(Flag::Known(false), Flag::Read)
++    };
++    let width_mod6 = {
++        let seven = ku(fb, 7)?;
++        match bound {
++            Bound::Slot(_) => fb.binary(BinOp::BitwiseAnd, bits, seven)?,
++            Bound::Handle(_) => {
++                let by = ku(fb, HANDLE_WIDTH_SHIFT)?;
++                let moved = fb.binary(BinOp::ShiftRightLogical, bits, by)?;
++                fb.binary(BinOp::BitwiseAnd, moved, seven)?
++            }
++        }
++    };
+     let (test, alpha) = if cx.decl.families.texture.occupancy.is_some() {
+         let element = match bound {
+             Bound::Slot(index) => super::emit::identity_id(cx, fb, index)?.0,
+@@ -528,6 +577,8 @@ pub(crate) fn held(
+         matrix,
+         formats,
+         alpha,
++        packed,
++        width_mod6,
+     }))
+ }
+ 
+@@ -561,6 +612,14 @@ pub(crate) fn marked(
+     )?;
+     let conversion = fb.binary(BinOp::ShiftLeftLogical, conversion, by)?;
+     let cleared = fb.binary(BinOp::BitwiseOr, cleared, conversion)?;
++    // A packed format's width residue, the word's low three bits, moves to the handle's
++    // [`HANDLE_WIDTH_SHIFT`].
++    let width = {
++        let seven = ku(fb, 0b111)?;
++        let low = fb.binary(BinOp::BitwiseAnd, word, seven)?;
++        let by = ku(fb, HANDLE_WIDTH_SHIFT)?;
++        fb.binary(BinOp::ShiftLeftLogical, low, by)?
++    };
+     let mut out = h;
+     for (pf, f) in held_formats() {
+         let named = ku(fb, pf.as_raw())?;
+@@ -568,6 +627,10 @@ pub(crate) fn marked(
+         let (_, marks) = handle_kind(&f);
+         let marks = ku(fb, marks)?;
+         let marked = fb.binary(BinOp::BitwiseOr, cleared, marks)?;
++        let marked = match f.packed {
++            true => fb.binary(BinOp::BitwiseOr, marked, width)?,
++            false => marked,
++        };
+         out = fb.select(named, marked, out)?;
+     }
+     Ok(out)
+@@ -1243,7 +1306,7 @@ fn texel_or_border(
+         ..ImageOperands::default()
+     };
+     let luma = fb.fetch(planes.luma, at, &level)?;
+-    let exact = texel(fb, held, (luma, planes.chroma), at)?;
++    let exact = texel(fb, held, (planes.luma, luma, planes.chroma), at)?;
+     match outside {
+         Flag::Known(false) => Ok(exact),
+         _ => {
+@@ -1277,6 +1340,7 @@ pub(crate) fn gathered(
+     let uv2 = fb.module().ty(SType::Vector { elem: u, len: 2 })?;
+     let zero = ku(fb, 0)?;
+     let size = fb.query(ImageQuery::SizeLod(zero), planes.luma)?;
++    let (size, _) = logical_sizes(fb, held, size, size)?;
+     let luma_size = fb.convert(ConvOp::ConvertUToF, size, fv2)?;
+     let offset = offset_of(fb, &ops)?;
+     let subsampled = held.flag(fb, |f| f.subsampling.halved() != [false, false], |_| true)?;
+@@ -1341,8 +1405,9 @@ pub(crate) fn sampled(
+     let uv2 = fb.module().ty(SType::Vector { elem: u, len: 2 })?;
+     let zero = ku(fb, 0)?;
+     let size = fb.query(ImageQuery::SizeLod(zero), planes.luma)?;
+-    let luma_size = fb.convert(ConvOp::ConvertUToF, size, fv2)?;
+     let chroma_size = fb.query(ImageQuery::SizeLod(zero), planes.chroma)?;
++    let (size, chroma_size) = logical_sizes(fb, held, size, chroma_size)?;
++    let luma_size = fb.convert(ConvOp::ConvertUToF, size, fv2)?;
+     let chroma_size = fb.convert(ConvOp::ConvertUToF, chroma_size, fv2)?;
+     // A texel offset is the luma plane's texels, `offset / size` of the normalized coordinate.
+     let moved = match offset_of(fb, &ops)? {
+@@ -1359,6 +1424,7 @@ pub(crate) fn sampled(
+     };
+     let subsampled = held.flag(fb, |f| f.subsampling.halved() != [false, false], |_| true)?;
+     let codes_read = held.flag(fb, reads_codes, |_| true)?;
++    let packed = held.packed(fb, |_| true)?;
+     let [s_axis, t_axis] = flags.axes;
+     let along = |fb: &mut FunctionBuilder<'_>, axis: Axis, lane: u32| -> BResult<Addressed> {
+         let c = fb.composite_extract(moved, &[lane])?;
+@@ -1375,7 +1441,7 @@ pub(crate) fn sampled(
+         let outside = s.outside.or(fb, t.outside)?;
+         texel_or_border(fb, held, planes, (at, outside), k)
+     };
+-    let linear = |fb: &mut FunctionBuilder<'_>| -> BResult<SValue> {
++    let native_linear = |fb: &mut FunctionBuilder<'_>| -> BResult<SValue> {
+         // Where neither axis clamps, the luma plane's sample is the device's own.
+         let y = match (s.clamp, t.clamp) {
+             (Flag::Known(false), Flag::Known(false)) => fb.composite_extract(native, &[0])?,
+@@ -1413,6 +1479,61 @@ pub(crate) fn sampled(
+             },
+         )
+     };
++    // A packed format's plane images hold words, which no sampler filters: the linear filter is
++    // the weighted sum of Metal's decoded texels at the four taps, each addressed as a luma tap.
++    let packed_linear = |fb: &mut FunctionBuilder<'_>| -> BResult<SValue> {
++        let f = f32_ty(fb)?;
++        let one = lanes(fb, f, &[u64::from(1.0f32.to_bits())])?;
++        let half = lanes(fb, f, &[u64::from(0.5f32.to_bits())])?;
++        let zero4 = lanes(fb, f, &[0; 4])?;
++        let axis_taps = |fb: &mut FunctionBuilder<'_>,
++                         lane: u32,
++                         axis: Axis|
++         -> BResult<(SValue, SValue, SValue, SValue, Flag)> {
++            let c = fb.composite_extract(moved, &[lane])?;
++            let n = fb.composite_extract(size, &[lane])?;
++            let nf = fb.composite_extract(luma_size, &[lane])?;
++            let t = fb.binary(BinOp::FMul, c, nf)?;
++            let t = fb.binary(BinOp::FSub, t, half)?;
++            let i0f = fb.glsl(GlslOp::Floor, &[t])?;
++            let frac = fb.binary(BinOp::FSub, t, i0f)?;
++            let rest = fb.binary(BinOp::FSub, one, frac)?;
++            let class = class(fb, axis, (subsampled, codes_read))?;
++            let (x0, out0) = texel_index(fb, (axis, class), i0f, (n, nf))?;
++            let i1f = fb.binary(BinOp::FAdd, i0f, one)?;
++            let (x1, out1) = texel_index(fb, (axis, class), i1f, (n, nf))?;
++            Ok((x0, x1, rest, frac, out0.or(fb, out1)?))
++        };
++        let (sx0, sx1, sw0, sw1, sout) = axis_taps(fb, 0, s_axis)?;
++        let (ty0, ty1, tw0, tw1, tout) = axis_taps(fb, 1, t_axis)?;
++        let mut sum = zero4;
++        for (tx, tw, ty, twy) in [
++            (sx0, sw0, ty0, tw0),
++            (sx1, sw1, ty0, tw0),
++            (sx0, sw0, ty1, tw1),
++            (sx1, sw1, ty1, tw1),
++        ] {
++            let at = fb.composite_construct(uv2, &[tx, ty])?;
++            let outside = sout.or(fb, tout)?;
++            let v = texel_or_border(fb, held, planes, (at, outside), k)?;
++            let w = fb.binary(BinOp::FMul, tw, twy)?;
++            let w = splat(fb, w, 4)?;
++            let v = fb.binary(BinOp::FMul, v, w)?;
++            sum = fb.binary(BinOp::FAdd, sum, v)?;
++        }
++        Ok(sum)
++    };
++    let linear = |fb: &mut FunctionBuilder<'_>| -> BResult<SValue> {
++        match packed {
++            Flag::Known(false) => native_linear(fb),
++            Flag::Known(true) => packed_linear(fb),
++            Flag::Read(p) => {
++                let packed_value = packed_linear(fb)?;
++                let native_value = native_linear(fb)?;
++                fb.select(splat(fb, p, 4)?, packed_value, native_value)
++            }
++        }
++    };
+     either(fb, flags.nearest, 4, nearest, linear)
+ }
+ 
+@@ -1449,6 +1570,142 @@ fn codes(fb: &mut FunctionBuilder<'_>, v: SValue, n: u8, eight: Flag) -> BResult
+     }
+ }
+ 
++/// The logical luma width of a packed format from the width `words` of its luma word plane and
++/// the surface width's residue `mod6` (the texture word's low three bits, carried by a heap
++/// handle at [`HANDLE_WIDTH_SHIFT`]): `words * 3` less the trailing codes past the width.
++fn packed_luma_width(fb: &mut FunctionBuilder<'_>, words: SValue, mod6: SValue) -> BResult<SValue> {
++    let three = ku(fb, 3)?;
++    let mod3 = fb.binary(BinOp::UMod, mod6, three)?;
++    let rest = fb.binary(BinOp::ISub, three, mod3)?;
++    let tail = fb.binary(BinOp::UMod, rest, three)?;
++    let spread = fb.binary(BinOp::IMul, words, three)?;
++    fb.binary(BinOp::ISub, spread, tail)
++}
++
++/// The chroma pair count of a packed 4:2:0 format from its logical luma width: `ceil(width / 2)`.
++fn packed_chroma_width(fb: &mut FunctionBuilder<'_>, luma_width: SValue) -> BResult<SValue> {
++    let one = ku(fb, 1)?;
++    let odd = fb.binary(BinOp::BitwiseAnd, luma_width, one)?;
++    let sum = fb.binary(BinOp::IAdd, luma_width, odd)?;
++    fb.binary(BinOp::ShiftRightLogical, sum, one)
++}
++
++/// The logical luma and chroma sizes of a texture held as its planes, from the size of its luma
++/// and chroma images (`uvec2`s): a packed format's images hold words, so the luma width is
++/// recovered with [`packed_luma_width`] and the chroma width from it; other formats' sizes are
++/// their images'.
++fn logical_sizes(
++    fb: &mut FunctionBuilder<'_>,
++    held: &Held,
++    luma_size: SValue,
++    chroma_size: SValue,
++) -> BResult<(SValue, SValue)> {
++    let packed = held.packed(fb, |_| true)?;
++    match packed {
++        Flag::Known(false) => Ok((luma_size, chroma_size)),
++        _ => {
++            let ty = fb.value_ty(luma_size)?;
++            let words = fb.composite_extract(luma_size, &[0])?;
++            let luma_h = fb.composite_extract(luma_size, &[1])?;
++            let chroma_h = fb.composite_extract(chroma_size, &[1])?;
++            let luma_w = packed_luma_width(fb, words, held.width_mod6)?;
++            let chroma_w = packed_chroma_width(fb, luma_w)?;
++            let fixed_luma = fb.composite_construct(ty, &[luma_w, luma_h])?;
++            let fixed_chroma = fb.composite_construct(ty, &[chroma_w, chroma_h])?;
++            match packed {
++                Flag::Known(true) => Ok((fixed_luma, fixed_chroma)),
++                Flag::Read(p) => {
++                    let p = splat(fb, p, 2)?;
++                    Ok((
++                        fb.select(p, fixed_luma, luma_size)?,
++                        fb.select(p, fixed_chroma, chroma_size)?,
++                    ))
++                }
++                Flag::Known(false) => unreachable!(),
++            }
++        }
++    }
++}
++
++/// One little-endian 32-bit word at `(wx, wy)` of a packed word plane `image` (an
++/// `RGBA8_UNORM` image, a byte a channel, fetched as the float bytes of its texel).
++fn packed_word_at(
++    fb: &mut FunctionBuilder<'_>,
++    image: SValue,
++    (wx, wy): (SValue, SValue),
++) -> BResult<SValue> {
++    let u = u32_ty(fb)?;
++    let i = i32_ty(fb)?;
++    let f = f32_ty(fb)?;
++    let uv2 = fb.module().ty(SType::Vector { elem: i, len: 2 })?;
++    let ix = fb.convert(ConvOp::Bitcast, wx, i)?;
++    let iy = fb.convert(ConvOp::Bitcast, wy, i)?;
++    let at = fb.composite_construct(uv2, &[ix, iy])?;
++    let zero = lanes(fb, i, &[0])?;
++    let ops = ImageOperands {
++        lod: Some(zero),
++        ..ImageOperands::default()
++    };
++    let texel = fb.fetch(image, at, &ops)?;
++    let byte_scale = lanes(fb, f, &[u64::from(255.0f32.to_bits())])?;
++    let mut word = lanes(fb, u, &[0])?;
++    for ch in 0..4u32 {
++        let v = fb.composite_extract(texel, &[ch])?;
++        let v = fb.binary(BinOp::FMul, v, byte_scale)?;
++        let v = fb.glsl(GlslOp::RoundEven, &[v])?;
++        let b = fb.convert(ConvOp::ConvertFToU, v, u)?;
++        let b = match ch {
++            0 => b,
++            _ => {
++                let shift = lanes(fb, u, &[u64::from(ch * 8)])?;
++                fb.binary(BinOp::ShiftLeftLogical, b, shift)?
++            }
++        };
++        word = match ch {
++            0 => b,
++            _ => fb.binary(BinOp::BitwiseOr, word, b)?,
++        };
++    }
++    Ok(word)
++}
++
++/// The 10-bit code at `index` of row `row` in a packed word plane `image`.
++fn packed_code_at(
++    fb: &mut FunctionBuilder<'_>,
++    image: SValue,
++    index: SValue,
++    row: SValue,
++) -> BResult<SValue> {
++    let u = u32_ty(fb)?;
++    let three = lanes(fb, u, &[3])?;
++    let wx = fb.binary(BinOp::UDiv, index, three)?;
++    let slot = fb.binary(BinOp::UMod, index, three)?;
++    let word = packed_word_at(fb, image, (wx, row))?;
++    let ten = lanes(fb, u, &[10])?;
++    let shift = fb.binary(BinOp::IMul, slot, ten)?;
++    let moved = fb.binary(BinOp::ShiftRightLogical, word, shift)?;
++    let mask = lanes(fb, u, &[0x3ff])?;
++    fb.binary(BinOp::BitwiseAnd, moved, mask)
++}
++
++/// The Cb and Cr codes of packed chroma pair `(cx, cy)`: codes `2 cx` and `2 cx + 1`, each
++/// may lie in a different word of its row.
++fn packed_pair_at(
++    fb: &mut FunctionBuilder<'_>,
++    image: SValue,
++    cx: SValue,
++    cy: SValue,
++) -> BResult<[SValue; 2]> {
++    let u = u32_ty(fb)?;
++    let one = lanes(fb, u, &[1])?;
++    let two = lanes(fb, u, &[2])?;
++    let cb_index = fb.binary(BinOp::IMul, cx, two)?;
++    let cr_index = fb.binary(BinOp::IAdd, cb_index, one)?;
++    let cb = packed_code_at(fb, image, cb_index, cy)?;
++    let cr = packed_code_at(fb, image, cr_index, cy)?;
++    Ok([cb, cr])
++}
++
+ /// The chroma plane's columns (or rows) texel `t` (a `u32`) reads on an axis of `n` chroma
+ /// texels: where the plane halves the axis (`halved`), `t / 2`, and the one after it for an odd
+ /// `t`, before it for an even `t`, clamped; else `t` twice, the pair at its own column (or row).
+@@ -1488,24 +1745,38 @@ fn chroma_axis(
+ pub(crate) fn texel(
+     fb: &mut FunctionBuilder<'_>,
+     held: &Held,
+-    (luma, chroma): (SValue, SValue),
++    (luma_image, luma, chroma): (SValue, SValue, SValue),
+     at: SValue,
+ ) -> BResult<SValue> {
+     let u = u32_ty(fb)?;
+     let uv2 = fb.module().ty(SType::Vector { elem: u, len: 2 })?;
+-    let eight = held.eight(fb, |_| true)?;
+-    let y = fb.composite_extract(luma, &[0])?;
+-    let y = codes(fb, y, 1, eight)?;
+     let zero = ku(fb, 0)?;
+-    let size = fb.query(ImageQuery::SizeLod(zero), chroma)?;
+     let ops = ImageOperands {
+         lod: Some(zero),
+         ..ImageOperands::default()
+     };
++    let luma_size = fb.query(ImageQuery::SizeLod(zero), luma_image)?;
++    let chroma_size = fb.query(ImageQuery::SizeLod(zero), chroma)?;
++    let (_, chroma_size) = logical_sizes(fb, held, luma_size, chroma_size)?;
++    let eight = held.eight(fb, |_| true)?;
++    let packed = held.packed(fb, |_| true)?;
+     let x = fb.composite_extract(at, &[0])?;
+     let row = fb.composite_extract(at, &[1])?;
+-    let w = fb.composite_extract(size, &[0])?;
+-    let h = fb.composite_extract(size, &[1])?;
++    let direct_luma = |fb: &mut FunctionBuilder<'_>| -> BResult<SValue> {
++        let y = fb.composite_extract(luma, &[0])?;
++        codes(fb, y, 1, eight)
++    };
++    let y = match packed {
++        Flag::Known(false) => direct_luma(fb)?,
++        Flag::Known(true) => packed_code_at(fb, luma_image, x, row)?,
++        Flag::Read(p) => {
++            let packed = packed_code_at(fb, luma_image, x, row)?;
++            let direct = direct_luma(fb)?;
++            fb.select(p, packed, direct)?
++        }
++    };
++    let w = fb.composite_extract(chroma_size, &[0])?;
++    let h = fb.composite_extract(chroma_size, &[1])?;
+     let columns = held.flag(
+         fb,
+         |f| matches!(f.subsampling.halved(), [true, _]),
+@@ -1523,9 +1794,24 @@ pub(crate) fn texel(
+     let mut sum = lanes(fb, u, &[8; 2])?;
+     for (column, line, weight) in [(x0, y0, 9), (x1, y0, 3), (x0, y1, 3), (x1, y1, 1)] {
+         let site = fb.composite_construct(uv2, &[column, line])?;
+-        let t = fb.fetch(chroma, site, &ops)?;
+-        let pair = fb.vector_shuffle(t, t, &[0, 1])?;
+-        let c = codes(fb, pair, 2, eight)?;
++        let direct = |fb: &mut FunctionBuilder<'_>| -> BResult<SValue> {
++            let t = fb.fetch(chroma, site, &ops)?;
++            let pair = fb.vector_shuffle(t, t, &[0, 1])?;
++            codes(fb, pair, 2, eight)
++        };
++        let c = match packed {
++            Flag::Known(false) => direct(fb)?,
++            Flag::Known(true) => {
++                let pair = packed_pair_at(fb, chroma, column, line)?;
++                fb.composite_construct(uv2, &pair)?
++            }
++            Flag::Read(p) => {
++                let packed = packed_pair_at(fb, chroma, column, line)?;
++                let packed = fb.composite_construct(uv2, &packed)?;
++                let direct = direct(fb)?;
++                fb.select(splat(fb, p, 2)?, packed, direct)?
++            }
++        };
+         let k = lanes(fb, u, &[weight; 2])?;
+         let c = fb.binary(BinOp::IMul, c, k)?;
+         sum = fb.binary(BinOp::IAdd, sum, c)?;
+@@ -1645,6 +1931,7 @@ pub(crate) fn read(
+     cx: &mut EmitCx<'_>,
+     fb: &mut FunctionBuilder<'_>,
+     bound: Bound,
++    luma_image: SValue,
+     (at, ops): (SValue, &ImageOperands),
+     native: SValue,
+ ) -> BResult<SValue> {
+@@ -1654,7 +1941,7 @@ pub(crate) fn read(
+     let alpha = held.clone();
+     let v = branched(cx, fb, held, native, move |cx, fb, held| {
+         let chroma = chroma_image(cx, fb, bound)?;
+-        texel(fb, held, (native, chroma), at)
++        texel(fb, held, (luma_image, native, chroma), at)
+     })?;
+     let ops = *ops;
+     let plane = move |cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>| {
+@@ -1700,7 +1987,7 @@ mod tests {
+ 
+     /// The two-plane formats whose handles carry shape bits: those held as their planes and those
+     /// the next to be held, by raw value.
+-    const SHAPED: [(PixelFormat, u32); 5] = [
++    const SHAPED: [(PixelFormat, u32); 6] = [
+         (PixelFormat::YCBCR104202P, 0),
+         (PixelFormat::YCBCR84202P, 1 << 19),
+         (PixelFormat::RGB84202P, 1 << 19 | 1 << 22),
+@@ -1709,6 +1996,7 @@ mod tests {
+             1 << 19 | 1 << 20 | 1 << 21 | 1 << 22,
+         ),
+         (PixelFormat::YCBCR84442P, 1 << 19 | 1 << 20 | 1 << 21),
++        (PixelFormat::RGB104202PPACKED, 1 << 22 | 1 << 23),
+     ];
+ 
+     /// The shape bits of each format are the ruled ones: bit 19 for byte codes, 20 for chroma rows
+@@ -1730,6 +2018,7 @@ mod tests {
+         assert_eq!(vector(PixelFormat::RGB84202P), 0x3049_0005);
+         assert_eq!(vector(PixelFormat::RGB84442P), 0x3079_0005);
+         assert_eq!(vector(PixelFormat::YCBCR84442P), 0x3039_0005);
++        assert_eq!(vector(PixelFormat::RGB104202PPACKED), 0x30c1_0005);
+     }
+ 
+     /// One kind of texture handle a function lowered under both `LoweringInputs::chroma_handles`
+diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
+index 3959c9b94aeac0d838f7d97f15686eb29a5e1eab..5362665312ebe641c79d160a339bd584ae5a2126 100644
+--- a/crates/metal2vulkan/src/metal/format/mod.rs
++++ b/crates/metal2vulkan/src/metal/format/mod.rs
+@@ -187,11 +187,11 @@ pub enum FormatEmulation {
+     /// as `half`s too (an Apple M3 Max under macOS 27.0.1: a pass cleared to 0.5 that blends a
+     /// quarter of a `half`'s unit there, `2^-13`, one and one 256 times stores what 0.5 stores,
+     /// where `2^-10` adds up); the other formats' tiles are not measured.
+-    /// `metal2vulkan-runtime` renders `RGB8_444_2P` and `RGB8_420_2P` through such an image
+-    /// and stores it into the texture's two planes at the pass's end
+-    /// ([`YCbCrDraw`](crate::pipeline::YCbCrDraw)). A pass into the other formats is refused
+-    /// (`Gap::YCbCrPlanes`). Admitted for a color attachment and its blend, which
+-    /// Vulkan requires of the format on every device.
++    /// `metal2vulkan-runtime` renders `RGB8_444_2P`, `RGB8_420_2P` and
++    /// `RGB10_420_2P_PACKED` through such an image and stores it into the texture's two planes
++    /// at the pass's end ([`YCbCrDraw`](crate::pipeline::YCbCrDraw)). A pass into the other
++    /// formats is refused (`Gap::YCbCrPlanes`). Admitted for a color attachment and its blend,
++    /// which Vulkan requires of the format on every device.
+     YCbCrRendered,
+     /// A pipeline's color attachment of a packed 10-bit two-plane YCbCr format whose pass is
+     /// refused ([`ycbcr_pass_refused`]): `R32G32B32A32_SFLOAT`, which no pass renders into.
+@@ -2129,17 +2129,22 @@ pub fn writes_dropped(pf: PixelFormat) -> bool {
+ /// ([`ycbcr`]) into the texture's planes as Metal stores it: the formats of unpacked 8- and
+ /// 10-bit codes read converted, `YCBCR8_420_2P`, `YCBCR8_422_2P`, `YCBCR8_444_2P`,
+ /// `YCBCR10_420_2P`, `YCBCR10_422_2P` and `YCBCR10_444_2P`, or read as codes, `RGB8_420_2P` to
+-/// `RGB10_444_2P`. Metal re-encodes every texel of the attachment, drawn or not, into both planes
+-/// at the pass's store, by an inverse conversion (an Apple M4 under macOS 27.0.1:
+-/// every byte of the 8-bit formats' clears and full-screen draws over `420v`, `420f`, `422v` and
+-/// `444v` surfaces, no matrix and BT.709; the consumer's run of the same probe on an Apple M3 Max
+-/// under macOS 26.7: the M4's bytes in every case; the same M4: every byte of the 10-bit formats'
+-/// draws and clears over `x420`, `xf20`, `x422`, `xf22`, `x444` and `xf44`; an Apple M3 Max under
+-/// macOS 27.0.1: every byte of the code formats' draws), and the 4:4:4 `_sRGB` twins,
+-/// `YCBCR8_444_2P_sRGB` and `YCBCR10_444_2P_sRGB`, each texel's channels through the sRGB curve
+-/// first (an Apple M3 Max under macOS 27.0.1: clears over `444v` and `x444`, no matrix).
+-/// Such an attachment renders into `R16G16B16A16_SFLOAT` ([`FormatEmulation::YCbCrRendered`]),
+-/// whose store into the planes the runtime supports for `RGB8_444_2P` and `RGB8_420_2P`.
++/// `RGB10_444_2P`, and the packed 10-bit 4:2:0 code format `RGB10_420_2P_PACKED`. Metal re-encodes
++/// every texel of the attachment, drawn or not, into both planes at the pass's store, by an
++/// inverse conversion (an Apple M4 under macOS 27.0.1: every byte of the 8-bit formats' clears and
++/// full-screen draws over `420v`, `420f`, `422v` and `444v` surfaces, no matrix and BT.709; the
++/// consumer's run of the same probe on an Apple M3 Max under macOS 26.7: the M4's bytes in every
++/// case; the same M4: every byte of the 10-bit formats' draws and clears over `x420`, `xf20`,
++/// `x422`, `xf22`, `x444` and `xf44`; an Apple M3 Max under macOS 27.0.1: every byte of the code
++/// formats' draws), and the 4:4:4 `_sRGB` twins, `YCBCR8_444_2P_sRGB` and
++/// `YCBCR10_444_2P_sRGB`, each texel's channels through the sRGB curve first (an Apple M3 Max
++/// under macOS 27.0.1: clears over `444v` and `x444`, no matrix). The packed code format's pass
++/// has no measured Metal store (the packed formats' passes fail, [`ycbcr_pass_refused`]); the
++/// runtime stores it as the code format's inverse: each channel the clamped `half` quantized to
++/// its 10-bit code, its 4:2:0 chroma the mean of each clamped 2 x 2 group, packed three codes to a
++/// word. Such an attachment renders into `R16G16B16A16_SFLOAT`
++/// ([`FormatEmulation::YCbCrRendered`]), whose store into the planes the runtime supports for
++/// `RGB8_444_2P`, `RGB8_420_2P` and `RGB10_420_2P_PACKED`.
+ /// The device converts each channel to its code after clamping each `half` to `[0, 1]` and,
+ /// for 4:2:0 chroma, averaging each group of four (M4 Pro, `420f` and `420v`)
+ /// ([`PrecisionNote::DeviceColorConversion`](crate::pipeline::PrecisionNote::DeviceColorConversion),
+@@ -2147,18 +2152,24 @@ pub fn writes_dropped(pf: PixelFormat) -> bool {
+ /// `_sRGB` twin's: Metal's blend into one and its load of one are not measured (whether its
+ /// tile holds the texels' linear values or their encoding), so a pipeline that blends into one is
+ /// refused at the attachment and a pass that loads one at its start (`NotImplemented(Format)`).
+-/// Not the 4:2:0 and 4:2:2 `_sRGB` twins, nor the packed formats, whose stores no rule matches
+-/// yet (a packed one's pass is refused, [`ycbcr_pass_refused`]).
++/// Not the 4:2:0 and 4:2:2 `_sRGB` twins, nor the other packed formats, whose stores no rule
++/// matches yet (their passes are refused, [`ycbcr_pass_refused`]).
+ pub fn ycbcr_renders(pf: PixelFormat) -> bool {
+     // Every such layout is held ([`ycbcr`]), whose representation asks this.
+-    ycbcr_format(pf).is_some_and(|f| {
+-        !f.packed
+-            && matches!(f.bits, 8 | 10)
+-            && match f.reads {
+-                YCbCrReads::Converted | YCbCrReads::Codes => true,
+-                YCbCrReads::Srgb => f.subsampling == ChromaSubsampling::Chroma444,
+-                _ => false,
+-            }
++    ycbcr_format(pf).is_some_and(|f| match f.packed {
++        true => {
++            f.bits == 10
++                && f.reads == YCbCrReads::Codes
++                && f.subsampling == ChromaSubsampling::Chroma420
++        }
++        false => {
++            matches!(f.bits, 8 | 10)
++                && match f.reads {
++                    YCbCrReads::Converted | YCbCrReads::Codes => true,
++                    YCbCrReads::Srgb => f.subsampling == ChromaSubsampling::Chroma444,
++                    _ => false,
++                }
++        }
+     })
+ }
+ 
+@@ -2166,10 +2177,10 @@ pub fn ycbcr_renders(pf: PixelFormat) -> bool {
+ /// pipeline a color attachment of is made ([`FormatEmulation::YCbCrPassRefused`]) and whose
+ /// render pass the runtime refuses at its start, `NotImplemented(Format)`: `YCBCR10_420_2P_PACKED`,
+ /// `YCBCR10_422_2P_PACKED`, `YCBCR10_444_2P_PACKED`, their `_sRGB` twins and the 10-bit code
+-/// twins `RGB10_420_2P_PACKED`, `RGB10_422_2P_PACKED`, `RGB10_444_2P_PACKED`. Metal makes the
+-/// pipeline and fails the pass (an Apple M4 under macOS 27.0.1, a clear and a draw of each over
+-/// its packed surface, 16 x 8, plain; the consumer's runs of the same probe on an Apple M3 Max
+-/// under macOS 26.7): the
++/// twins `RGB10_422_2P_PACKED` and `RGB10_444_2P_PACKED` (the 4:2:0 code twin's pipeline is
++/// rendered through `ycbcr_renders`). Metal makes the pipeline and fails the pass (an Apple M4
++/// under macOS 27.0.1, a clear and a draw of each over its packed surface, 16 x 8, plain; the
++/// consumer's runs of the same probe on an Apple M3 Max under macOS 26.7): the
+ /// command buffer ends in an error, `Hang` in most runs and `InnocentVictim` in the rest, which
+ /// code varying from run to run on an idle GPU; the pass changes 39 or 40 bytes of two rows of the
+ /// luma plane and none of the chroma plane, their values varying between runs of a case; a second
+@@ -2178,8 +2189,9 @@ pub fn ycbcr_renders(pf: PixelFormat) -> bool {
+ /// twins are the same packed plane layout with the codes read themselves, and take the same form.
+ pub fn ycbcr_pass_refused(pf: PixelFormat) -> bool {
+     // Held: read converted, through the sRGB curve or as codes (`bind::YCbCrCodes::of`).
+-    ycbcr_format(pf)
+-        .is_some_and(|f| f.packed && f.bits == 10 && crate::bind::YCbCrCodes::of(f).is_some())
++    ycbcr_format(pf).is_some_and(|f| {
++        f.packed && f.bits == 10 && crate::bind::YCbCrCodes::of(f).is_some() && !ycbcr_renders(pf)
++    })
+ }
+ 
+ /// Metal's `imageblockSampleLength` of the color attachments of `formats`, by color index: each
+diff --git a/crates/metal2vulkan/src/metal/format/planes.rs b/crates/metal2vulkan/src/metal/format/planes.rs
+index c83bbc96a4d62837a06314a8a000194754672a5b..d59f12c45fa2df8e4f3f68c9431cda70d94d6b62 100644
+--- a/crates/metal2vulkan/src/metal/format/planes.rs
++++ b/crates/metal2vulkan/src/metal/format/planes.rs
+@@ -39,18 +39,24 @@ pub enum YCbCrMatrix {
+ }
+ 
+ /// The formats of the images a texture of `pf` is held in, its luma plane's and then its chroma
+-/// plane's, each code a texel, a Cb and then a Cr code a chroma texel, one chroma texel for each 2
++/// plane's: each code a texel, a Cb and then a Cr code a chroma texel, one chroma texel for each 2
+ /// x 2 luma texels of a 4:2:0 format and for each luma texel of a 4:4:4 one
+ /// (`ChromaSubsampling::halved`): `R16Unorm` and `RG16Unorm` for `YCBCR10_420_2P`, whose codes are
+ /// the high 10 bits of 16-bit words, and `R8Unorm` and `RG8Unorm`, a byte a code, for
+-/// `YCBCR8_420_2P`, `RGB8_420_2P`, `RGB8_444_2P` and `YCBCR8_444_2P`. `None` for every other
+-/// format.
++/// `YCBCR8_420_2P`, `RGB8_420_2P`, `RGB8_444_2P` and `YCBCR8_444_2P`. `RGB10_420_2P_PACKED`'s
++/// planes hold three 10-bit codes in each little-endian 32-bit word, at bits 0, 10 and 20, so
++/// both are `RGBA8Unorm` images, one texel a word: its luma plane is `ceil(width / 3)` words
++/// wide and its chroma plane `ceil(2 * ceil(width / 2) / 3)` words wide, half as high rounded up.
++/// `None` for every other format.
+ pub fn plane_formats(pf: PixelFormat) -> Option<[PixelFormat; 2]> {
+     let f = ycbcr_format(pf)?;
+     match (f.bits, f.packed, f.subsampling, f.reads) {
+         (10, false, ChromaSubsampling::Chroma420, YCbCrReads::Converted) => {
+             Some([PixelFormat::R16Unorm, PixelFormat::RG16Unorm])
+         }
++        (10, true, ChromaSubsampling::Chroma420, YCbCrReads::Codes) => {
++            Some([PixelFormat::RGBA8Unorm, PixelFormat::RGBA8Unorm])
++        }
+         (
+             8,
+             false,
+diff --git a/crates/metal2vulkan/src/metal/format/tests.rs b/crates/metal2vulkan/src/metal/format/tests.rs
+index 230757e4af0e15b696bb5e348aeec06b8a72cb0c..e054cdd99f34043e79197c65a2c10e5a965f1541 100644
+--- a/crates/metal2vulkan/src/metal/format/tests.rs
++++ b/crates/metal2vulkan/src/metal/format/tests.rs
+@@ -90,7 +90,7 @@ fn refused_formats_are_exactly_the_documented_set() {
+     // - `BGRA4Unorm`, held in the 4-bit word of its bits.
+     // - the twenty held for copies alone (`copies_only`).
+     // - `R10Unorm_PACKED` and `RG10Unorm_PACKED`, compiled as pass-refused color attachments.
+-    // - the packed 10-bit code formats, held as pass-refused color attachments.
++    // - the packed 10-bit code formats, held for render pipelines (the 4:2:0 one renders).
+     assert_eq!(count("not_implemented"), 45 + 3 + 40 - 2 - 3, "{refused:?}");
+     assert!(refused["not_implemented"].iter().all(|&pf| {
+         (ycbcr_format(pf).is_some() && !ycbcr(pf))
+@@ -2295,6 +2295,23 @@ fn ycbcr_formats_are_the_two_plane_family_as_named() {
+     assert_eq!(described, 69);
+ }
+ 
++/// The packed 10-bit 4:2:0 code format's planes are word images, each texel one little-endian
++/// 32-bit word of three codes; no other packed format has plane images yet.
++#[test]
++fn only_the_packed_code_format_has_word_plane_formats() {
++    use PixelFormat as P;
++    for &pf in PixelFormat::ALL {
++        let f = ycbcr_format(pf);
++        let packed = f.is_some_and(|f| f.packed);
++        let formats = crate::metal::format::plane_formats(pf);
++        if pf == P::RGB104202PPACKED {
++            assert_eq!(formats, Some([P::RGBA8Unorm, P::RGBA8Unorm]));
++        } else if packed {
++            assert_eq!(formats, None, "{pf:?}");
++        }
++    }
++}
++
+ /// Metal drops a function's writes to a 4:2:0, 4:2:2 or packed two-plane YCbCr format and
+ /// stores an unpacked 4:4:4 one's into both planes: only the subsampled and packed formats'
+ /// writes are dropped.
+@@ -2317,11 +2334,12 @@ fn only_subsampled_and_packed_ycbcr_formats_drop_writes() {
+ }
+ 
+ /// A pass renders exactly the YCbCr formats whose store a rule matches (the 8- and 10-bit
+-/// unpacked ones read converted or as codes, and the 4:4:4 ones read through the sRGB curve) into
+-/// `R16G16B16A16_SFLOAT`, blended on every device, as Vulkan requires the format's blend (an
+-/// `_sRGB` twin's blend is refused at the pipeline's link); the packed 10-bit formats
+-/// held make their pipelines in `R32G32B32A32_SFLOAT`, a pass into one refused; their images stay
+-/// the converted texels, and every other YCbCr format renders into nothing.
++/// unpacked ones read converted or as codes, the 4:4:4 ones read through the sRGB curve, and the
++/// packed 10-bit 4:2:0 code format) into `R16G16B16A16_SFLOAT`, blended on every device, as
++/// Vulkan requires the format's blend (an `_sRGB` twin's blend is refused at the pipeline's
++/// link); the other packed 10-bit formats held make their pipelines in
++/// `R32G32B32A32_SFLOAT`, a pass into one refused; their images stay the converted texels, and
++/// every other YCbCr format renders into nothing.
+ #[test]
+ fn a_pass_renders_only_the_ycbcr_formats_whose_store_is_matched() {
+     use FormatUsage as U;
+@@ -2347,7 +2365,8 @@ fn a_pass_renders_only_the_ycbcr_formats_whose_store_is_matched() {
+             P::RGB84442P,
+             P::RGB104202P,
+             P::RGB104222P,
+-            P::RGB104442P
++            P::RGB104442P,
++            P::RGB104202PPACKED
+         ]
+     );
+     let refused: Vec<PixelFormat> = PixelFormat::ALL
+@@ -2364,7 +2383,6 @@ fn a_pass_renders_only_the_ycbcr_formats_whose_store_is_matched() {
+             P::YCBCR104202PPACKEDSRGB,
+             P::YCBCR104222PPACKEDSRGB,
+             P::YCBCR104442PPACKEDSRGB,
+-            P::RGB104202PPACKED,
+             P::RGB104222PPACKED,
+             P::RGB104442PPACKED
+         ]
+diff --git a/crates/metal2vulkan/src/pipeline/own.rs b/crates/metal2vulkan/src/pipeline/own.rs
+index cd96fb793dd9e9253d1a162fdde4f2e8f1f30330..d1b447e818753b27a70f34030a6400d00b142f94 100644
+--- a/crates/metal2vulkan/src/pipeline/own.rs
++++ b/crates/metal2vulkan/src/pipeline/own.rs
+@@ -310,8 +310,8 @@ mod tests {
+         assert!(!profiles.is_empty(), "no committed profile");
+     }
+ 
+-    /// Every helper draw for `RGB8_444_2P` and `RGB8_420_2P` passes `spirv-val` on every
+-    /// committed profile, both vertex and fragment modules after relocation.
++    /// Every helper draw for `RGB8_444_2P`, `RGB8_420_2P` and `RGB10_420_2P_PACKED` passes
++    /// `spirv-val` on every committed profile, both vertex and fragment modules after relocation.
+     #[test]
+     fn ycbcr_draws_are_valid_on_every_committed_profile() {
+         let profiles = crate::spirv::testing::committed_profiles().expect("the profiles");
+@@ -323,6 +323,9 @@ mod tests {
+                 YCbCrDraw::StoreRgb84202pLuma,
+                 YCbCrDraw::StoreRgb84202pChroma,
+                 YCbCrDraw::LoadRgb84202p,
++                YCbCrDraw::StoreRgb104202PackedLuma,
++                YCbCrDraw::StoreRgb104202PackedChroma,
++                YCbCrDraw::LoadRgb104202Packed,
+             ] {
+                 let frag = samples::ycbcr_fragment(draw).expect("the fragment module");
+                 let modules = own_ycbcr_draw(draw, profile)
+diff --git a/crates/metal2vulkan/src/pipeline/own/samples.rs b/crates/metal2vulkan/src/pipeline/own/samples.rs
+index dd3ade960feefe265ba6ee764bfcda5a2edba3f3..c1ecfc1022f3076a0d6bdf54abf7e4a20e06b919 100644
+--- a/crates/metal2vulkan/src/pipeline/own/samples.rs
++++ b/crates/metal2vulkan/src/pipeline/own/samples.rs
+@@ -158,6 +158,24 @@ pub enum YCbCrDraw {
+     /// (`bind::ycbcr_convert`): `Location(0)` = `(Cr, Y, Cb, 1.0)`, each chroma code the four
+     /// nearest chroma texels weighted 9, 3, 3 and 1, `C = (S + 8) >> 4`, over 255.
+     LoadRgb84202p,
++    /// Stores the backing image's luma codes into `RGB10_420_2P_PACKED`'s luma plane, drawn over
++    /// the luma word plane: word `(x, y)` packs the codes of luma texels `3x`, `3x + 1` and
++    /// `3x + 2` at bits 0, 10 and 20, each the clamped green of the backing texel quantized to
++    /// 10 bits (`Location(0)`, `RGBA8_UNORM`, the four little-endian bytes of the word). The
++    /// block: the backing image's `u32` index, its width and its height.
++    StoreRgb104202PackedLuma,
++    /// Stores the backing image's chroma codes into `RGB10_420_2P_PACKED`'s chroma plane, drawn
++    /// over the chroma word plane: word `(x, y)` holds code indices `3x`, `3x + 1` and `3x + 2`
++    /// of row `y`, code `2p` the Cb (blue) code of chroma pair `p` and `2p + 1` its Cr (red)
++    /// code, each the mean of the four clamped blue or red of the backing 2 x 2 group, quantized
++    /// to 10 bits. The block: the backing image's `u32` index, its width and its height.
++    StoreRgb104202PackedChroma,
++    /// Loads `RGB10_420_2P_PACKED`'s two plane word images (luma in set 1 binding 0 and chroma in
++    /// set 2 binding 0, both at the block's `u32` index, then the backing image's width and
++    /// height) into its `R16G16B16A16_SFLOAT` backing: `Location(0)` = `(Cr, Y, Cb, 1.0)`, each
++    /// code `/ 1023`, the chroma the four nearest pairs weighted 9, 3, 3 and 1,
++    /// `C = (S + 8) >> 4`.
++    LoadRgb104202Packed,
+ }
+ 
+ /// The modules of a two-plane YCbCr helper draw, for a device of `profile`.
+@@ -215,15 +233,17 @@ pub(super) fn ycbcr_fragment(draw: YCbCrDraw) -> BResult<TypedModule> {
+         images,
+     )?;
+     let planes_heap = match draw {
+-        YCbCrDraw::LoadRgb84442p | YCbCrDraw::LoadRgb84202p => Some(mb.resource(
+-            ResourceSlot {
+-                stage: Stage::Fragment,
+-                kind: ResourceKind::Heap(HandleClass::SecondPlane(img_class)),
+-                index: 0,
+-            },
+-            StorageClass::UniformConstant,
+-            images,
+-        )?),
++        YCbCrDraw::LoadRgb84442p | YCbCrDraw::LoadRgb84202p | YCbCrDraw::LoadRgb104202Packed => {
++            Some(mb.resource(
++                ResourceSlot {
++                    stage: Stage::Fragment,
++                    kind: ResourceKind::Heap(HandleClass::SecondPlane(img_class)),
++                    index: 0,
++                },
++                StorageClass::UniformConstant,
++                images,
++            )?)
++        }
+         _ => None,
+     };
+     let field = mb.push_member(PushField::ArgumentTableAddress, t.u64_, 0)?;
+@@ -269,6 +289,87 @@ pub(super) fn ycbcr_fragment(draw: YCbCrDraw) -> BResult<TypedModule> {
+         let v = fb.glsl(GlslOp::NMax, &[v, zero_f])?;
+         fb.glsl(GlslOp::NMin, &[v, one_f])
+     };
++    let byte_scale = f32_value(&mut fb, t.f32_, 255.0)?;
++    let code_scale = f32_value(&mut fb, t.f32_, 1023.0)?;
++    let quarter = f32_value(&mut fb, t.f32_, 0.25)?;
++    // One little-endian 32-bit word from an `RGBA8_UNORM` plane texel's four bytes.
++    let fetch_word =
++        |fb: &mut FunctionBuilder<'_>, img: Value, wx: Value, wy: Value| -> BResult<Value> {
++            let texel = fetch(fb, img, wx, wy)?;
++            let mut word = zero_u;
++            for ch in 0..4u32 {
++                let v = fb.composite_extract(texel, &[ch])?;
++                let v = fb.binary(BinOp::FMul, v, byte_scale)?;
++                let v = fb.glsl(GlslOp::RoundEven, &[v])?;
++                let b = fb.convert(ConvOp::ConvertFToU, v, t.u32_)?;
++                let b = match ch {
++                    0 => b,
++                    _ => {
++                        let shift = k32(fb, ch * 8)?;
++                        fb.binary(BinOp::ShiftLeftLogical, b, shift)?
++                    }
++                };
++                word = match ch {
++                    0 => b,
++                    _ => fb.binary(BinOp::BitwiseOr, word, b)?,
++                };
++            }
++            Ok(word)
++        };
++    // The 10-bit code at `slot` (0, 1 or 2) of a packed word.
++    let word_code = |fb: &mut FunctionBuilder<'_>, word: Value, slot: Value| -> BResult<Value> {
++        let ten = k32(fb, 10)?;
++        let shift = fb.binary(BinOp::IMul, slot, ten)?;
++        let moved = fb.binary(BinOp::ShiftRightLogical, word, shift)?;
++        let mask = k32(fb, 0x3ff)?;
++        fb.binary(BinOp::BitwiseAnd, moved, mask)
++    };
++    // The code at `index` of row `row` of a packed word plane `img`.
++    let code_at =
++        |fb: &mut FunctionBuilder<'_>, img: Value, index: Value, row: Value| -> BResult<Value> {
++            let three = k32(fb, 3)?;
++            let wx = fb.binary(BinOp::UDiv, index, three)?;
++            let slot = fb.binary(BinOp::UMod, index, three)?;
++            let word = fetch_word(fb, img, wx, row)?;
++            word_code(fb, word, slot)
++        };
++    // The Cb and Cr codes of packed chroma pair `(cx, cy)`.
++    let pair_at =
++        |fb: &mut FunctionBuilder<'_>, img: Value, cx: Value, cy: Value| -> BResult<[Value; 2]> {
++            let two = k32(fb, 2)?;
++            let cb_index = fb.binary(BinOp::IMul, cx, two)?;
++            let cr_index = fb.binary(BinOp::IAdd, cb_index, one_u)?;
++            let cb = code_at(fb, img, cb_index, cy)?;
++            let cr = code_at(fb, img, cr_index, cy)?;
++            Ok([cb, cr])
++        };
++    let clamp_f = |fb: &mut FunctionBuilder<'_>, v: Value| -> BResult<Value> {
++        let v = fb.glsl(GlslOp::NMax, &[v, zero_f])?;
++        fb.glsl(GlslOp::NMin, &[v, one_f])
++    };
++    // A channel's clamped value as its 10-bit code.
++    let quantize = |fb: &mut FunctionBuilder<'_>, v: Value| -> BResult<Value> {
++        let v = clamp_f(fb, v)?;
++        let scaled = fb.binary(BinOp::FMul, v, code_scale)?;
++        let rounded = fb.glsl(GlslOp::RoundEven, &[scaled])?;
++        fb.convert(ConvOp::ConvertFToU, rounded, t.u32_)
++    };
++    // A packed word's four little-endian bytes as an `RGBA8_UNORM` output, each nudged up a
++    // quarter of a byte so nearest and toward-zero conversion both store the byte.
++    let byte_output = |fb: &mut FunctionBuilder<'_>, word: Value| -> BResult<Value> {
++        let mut parts = Vec::with_capacity(4);
++        for ch in 0..4u32 {
++            let shift = k32(fb, ch * 8)?;
++            let b = fb.binary(BinOp::ShiftRightLogical, word, shift)?;
++            let mask = k32(fb, 0xff)?;
++            let b = fb.binary(BinOp::BitwiseAnd, b, mask)?;
++            let v = fb.convert(ConvOp::ConvertUToF, b, t.f32_)?;
++            let v = fb.binary(BinOp::FAdd, v, quarter)?;
++            let v = fb.binary(BinOp::FDiv, v, byte_scale)?;
++            parts.push(fb.glsl(GlslOp::FMin, &[v, one_f])?);
++        }
++        fb.composite_construct(vec4, &parts)
++    };
+     let out0 = fb.module().global_value(out0)?;
+     match draw {
+         YCbCrDraw::StoreRgb84442p => {
+@@ -388,6 +489,140 @@ pub(super) fn ycbcr_fragment(draw: YCbCrDraw) -> BResult<TypedModule> {
+             let rgba = fb.composite_construct(vec4, &[cr, luma, cb, one_f])?;
+             fb.store(out0, rgba, MemAccess::default())?;
+         }
++        YCbCrDraw::StoreRgb104202PackedLuma => {
++            let width = word(&mut fb, &t, block, 4)?;
++            let last_x = fb.binary(BinOp::ISub, width, one_u)?;
++            let three = k32(&mut fb, 3)?;
++            let mut packed = zero_u;
++            for k in 0..3u32 {
++                let lx = fb.binary(BinOp::IMul, x, three)?;
++                let kk = k32(&mut fb, k)?;
++                let lx = fb.binary(BinOp::IAdd, lx, kk)?;
++                let valid = fb.binary(BinOp::ULessThan, lx, width)?;
++                let clamped_x = umin(&mut fb, lx, last_x)?;
++                let texel = fetch(&mut fb, img0, clamped_x, y)?;
++                let g = clamped(&mut fb, texel, 1)?;
++                let code = quantize(&mut fb, g)?;
++                let code = fb.select(valid, code, zero_u)?;
++                packed = match k {
++                    0 => code,
++                    _ => {
++                        let shift = k32(&mut fb, k * 10)?;
++                        let shifted = fb.binary(BinOp::ShiftLeftLogical, code, shift)?;
++                        fb.binary(BinOp::BitwiseOr, packed, shifted)?
++                    }
++                };
++            }
++            let out = byte_output(&mut fb, packed)?;
++            fb.store(out0, out, MemAccess::default())?;
++        }
++        YCbCrDraw::StoreRgb104202PackedChroma => {
++            let width = word(&mut fb, &t, block, 4)?;
++            let height = word(&mut fb, &t, block, 8)?;
++            let two = k32(&mut fb, 2)?;
++            let three = k32(&mut fb, 3)?;
++            let odd_w = fb.binary(BinOp::BitwiseAnd, width, one_u)?;
++            let sum_w = fb.binary(BinOp::IAdd, width, odd_w)?;
++            let chroma_w = fb.binary(BinOp::ShiftRightLogical, sum_w, one_u)?;
++            let last_chroma = fb.binary(BinOp::ISub, chroma_w, one_u)?;
++            let last_x = fb.binary(BinOp::ISub, width, one_u)?;
++            let last_y = fb.binary(BinOp::ISub, height, one_u)?;
++            let mut packed = zero_u;
++            for k in 0..3u32 {
++                let c = fb.binary(BinOp::IMul, x, three)?;
++                let kk = k32(&mut fb, k)?;
++                let c = fb.binary(BinOp::IAdd, c, kk)?;
++                let pair = fb.binary(BinOp::ShiftRightLogical, c, one_u)?;
++                let odd = fb.binary(BinOp::BitwiseAnd, c, one_u)?;
++                let is_cr = fb.binary(BinOp::INotEqual, odd, zero_u)?;
++                let valid = fb.binary(BinOp::ULessThan, pair, chroma_w)?;
++                let pair_c = umin(&mut fb, pair, last_chroma)?;
++                let px = fb.binary(BinOp::IMul, pair_c, two)?;
++                let py = fb.binary(BinOp::IMul, y, two)?;
++                let px0 = umin(&mut fb, px, last_x)?;
++                let py0 = umin(&mut fb, py, last_y)?;
++                let px1 = fb.binary(BinOp::IAdd, px0, one_u)?;
++                let py1 = fb.binary(BinOp::IAdd, py0, one_u)?;
++                let px1 = umin(&mut fb, px1, last_x)?;
++                let py1 = umin(&mut fb, py1, last_y)?;
++                let (mut red, mut blue) = (zero_f, zero_f);
++                for (tx, ty) in [(px0, py0), (px1, py0), (px0, py1), (px1, py1)] {
++                    let texel = fetch(&mut fb, img0, tx, ty)?;
++                    let r = clamped(&mut fb, texel, 0)?;
++                    let b = clamped(&mut fb, texel, 2)?;
++                    red = fb.binary(BinOp::FAdd, red, r)?;
++                    blue = fb.binary(BinOp::FAdd, blue, b)?;
++                }
++                let red = fb.binary(BinOp::FMul, red, quarter)?;
++                let blue = fb.binary(BinOp::FMul, blue, quarter)?;
++                let value = fb.select(is_cr, red, blue)?;
++                let code = quantize(&mut fb, value)?;
++                let code = fb.select(valid, code, zero_u)?;
++                packed = match k {
++                    0 => code,
++                    _ => {
++                        let shift = k32(&mut fb, k * 10)?;
++                        let shifted = fb.binary(BinOp::ShiftLeftLogical, code, shift)?;
++                        fb.binary(BinOp::BitwiseOr, packed, shifted)?
++                    }
++                };
++            }
++            let out = byte_output(&mut fb, packed)?;
++            fb.store(out0, out, MemAccess::default())?;
++        }
++        YCbCrDraw::LoadRgb104202Packed => {
++            let width = word(&mut fb, &t, block, 4)?;
++            let height = word(&mut fb, &t, block, 8)?;
++            let planes_heap = fb
++                .module()
++                .global_value(planes_heap.expect("the load has the second plane heap"))?;
++            let elem1 = fb.access_chain(planes_heap, &[idx])?;
++            let img1 = fb.load(elem1, MemAccess::default())?;
++            let luma = code_at(&mut fb, img0, x, y)?;
++            let luma = fb.convert(ConvOp::ConvertUToF, luma, t.f32_)?;
++            let luma = fb.binary(BinOp::FDiv, luma, code_scale)?;
++            let odd_w = fb.binary(BinOp::BitwiseAnd, width, one_u)?;
++            let sum_w = fb.binary(BinOp::IAdd, width, odd_w)?;
++            let chroma_w = fb.binary(BinOp::ShiftRightLogical, sum_w, one_u)?;
++            let sum_h = fb.binary(BinOp::IAdd, height, one_u)?;
++            let chroma_h = fb.binary(BinOp::ShiftRightLogical, sum_h, one_u)?;
++            let axis =
++                |fb: &mut FunctionBuilder<'_>, at: Value, size: Value| -> BResult<[Value; 2]> {
++                    let near = fb.binary(BinOp::ShiftRightLogical, at, one_u)?;
++                    let odd = fb.binary(BinOp::BitwiseAnd, at, one_u)?;
++                    let odd = fb.binary(BinOp::INotEqual, odd, zero_u)?;
++                    let last = fb.binary(BinOp::ISub, size, one_u)?;
++                    let after = fb.binary(BinOp::IAdd, near, one_u)?;
++                    let after = umin(fb, after, last)?;
++                    let has_before = fb.binary(BinOp::UGreaterThan, near, zero_u)?;
++                    let before = fb.binary(BinOp::ISub, near, one_u)?;
++                    let before = fb.select(has_before, before, zero_u)?;
++                    Ok([near, fb.select(odd, after, before)?])
++                };
++            let [cx0, cx1] = axis(&mut fb, x, chroma_w)?;
++            let [cy0, cy1] = axis(&mut fb, y, chroma_h)?;
++            let (mut cb, mut cr) = (zero_u, zero_u);
++            for (cx, cy, weight) in [(cx0, cy0, 9), (cx1, cy0, 3), (cx0, cy1, 3), (cx1, cy1, 1)] {
++                let [b, r] = pair_at(&mut fb, img1, cx, cy)?;
++                let weight = k32(&mut fb, weight)?;
++                let b = fb.binary(BinOp::IMul, b, weight)?;
++                let r = fb.binary(BinOp::IMul, r, weight)?;
++                cb = fb.binary(BinOp::IAdd, cb, b)?;
++                cr = fb.binary(BinOp::IAdd, cr, r)?;
++            }
++            let eight = k32(&mut fb, 8)?;
++            let four = k32(&mut fb, 4)?;
++            let filtered = |fb: &mut FunctionBuilder<'_>, sum: Value| -> BResult<Value> {
++                let sum = fb.binary(BinOp::IAdd, sum, eight)?;
++                let c = fb.binary(BinOp::ShiftRightLogical, sum, four)?;
++                let c = fb.convert(ConvOp::ConvertUToF, c, t.f32_)?;
++                fb.binary(BinOp::FDiv, c, code_scale)
++            };
++            let cb = filtered(&mut fb, cb)?;
++            let cr = filtered(&mut fb, cr)?;
++            let rgba = fb.composite_construct(vec4, &[cr, luma, cb, one_f])?;
++            fb.store(out0, rgba, MemAccess::default())?;
++        }
+     }
+     fb.ret(None)?;
+     let f = fb.finish()?;
+diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
+index a09ecd6c0cf32812fdedcb564d6ac499d299a173..e882ae78ae5a643103c75b27eb8c66f1252bb179 100644
+--- a/crates/metal2vulkan/tests/api_signatures.tsv
++++ b/crates/metal2vulkan/tests/api_signatures.tsv
+@@ -10647,8 +10647,11 @@ variant	metal2vulkan::pipeline::VertexStride::PerBind	PerBind
+ variant	metal2vulkan::pipeline::VertexStride::Static	Static(u32)
+ variant	metal2vulkan::pipeline::Window::Bounded	Bounded { start: i64, len: u64 }
+ variant	metal2vulkan::pipeline::Window::Whole	Whole
++variant	metal2vulkan::pipeline::YCbCrDraw::LoadRgb104202Packed	LoadRgb104202Packed
+ variant	metal2vulkan::pipeline::YCbCrDraw::LoadRgb84202p	LoadRgb84202p
+ variant	metal2vulkan::pipeline::YCbCrDraw::LoadRgb84442p	LoadRgb84442p
++variant	metal2vulkan::pipeline::YCbCrDraw::StoreRgb104202PackedChroma	StoreRgb104202PackedChroma
++variant	metal2vulkan::pipeline::YCbCrDraw::StoreRgb104202PackedLuma	StoreRgb104202PackedLuma
+ variant	metal2vulkan::pipeline::YCbCrDraw::StoreRgb84202pChroma	StoreRgb84202pChroma
+ variant	metal2vulkan::pipeline::YCbCrDraw::StoreRgb84202pLuma	StoreRgb84202pLuma
+ variant	metal2vulkan::pipeline::YCbCrDraw::StoreRgb84442p	StoreRgb84442p
