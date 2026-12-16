@@ -944,7 +944,7 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     NSArray *requestedOutputs =
         [configuredOutputs isKindOfClass:[NSArray class]] && [configuredOutputs count]
             ? configuredOutputs
-            : @[ @"PrimaryScaler", @"StillImage", @"Movie", @"Metadata", @"Depth" ];
+            : @[ @"PrimaryScaler", @"StillImage" ];
     NSMutableArray *outputs = [NSMutableArray array];
     for (id output in requestedOutputs)
       if ([output isKindOfClass:[NSString class]] && [output length])
