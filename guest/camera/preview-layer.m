@@ -131,8 +131,9 @@ static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id in
   if (source) {
     static int64_t frames;
     ++frames;
-    camperf("PC n=%lld ts=%lld mono=%lld conv=%.2f render=%.2f age=%.1f",
-            frames, (long long)wireTs, t2, camperf_ms(t1 - t0), camperf_ms(t2 - t1),
+    camperf("PC n=%lld ts=%lld mono=%lld src=%zux%zu conv=%.2f render=%.2f age=%.1f",
+            frames, (long long)wireTs, t2, CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source),
+            camperf_ms(t1 - t0), camperf_ms(t2 - t1),
             wireTs > 0 ? camperf_ms(t2 - wireTs) : -1.0);
   }
   if (copy) CFRelease(copy);
