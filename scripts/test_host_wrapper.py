@@ -56,6 +56,9 @@ EXPECTED_HOST_ORDER = [
     "threadinfotest",
     "shmtest",
     "inocachetest",
+    "fchmodexttest",
+    "pathtrailtest",
+    "systemeventtest",
     "workqtest",
     "locktest",
 ]

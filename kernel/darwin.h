@@ -43,6 +43,9 @@ inline constexpr int AT_FDCWD_ = -2;
 inline constexpr int AT_EACCESS_ = 0x10;
 inline constexpr int AT_SYMLINK_NOFOLLOW_ = 0x20;
 inline constexpr int AT_REMOVEDIR_ = 0x80;
+// Apple's rm sends this private flag for directories it may remove without
+// materialising their dataless contents (Darwin AT_REMOVEDIR_DATALESS).
+inline constexpr int AT_REMOVEDIR_DATALESS_ = 0x100;
 
 // struct stat64 (Darwin, 144 bytes).
 struct timespec_ { int64_t sec; int64_t nsec; };

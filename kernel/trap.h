@@ -86,6 +86,11 @@ int32_t volume_dev(int fd);
 // The audit user id (auid) for an audit session id (bsd_misc.cpp), or -1 (AU_DEFAUDITID).
 int32_t audit_auid_of(int32_t asid);
 
+// fchmod_extended(fd, uid, gid, mode, xsecurity) (bsd_fs.cpp): the owner and the mode of a
+// descriptor together, an id or a mode of -1 leaving it alone, ACLs not kept; the superuser
+// moves the owner and the owner moves the group to one of its own. 0 or an errno.
+int fchmod_extended(int fd, uint32_t uid, uint32_t gid, int32_t mode);
+
 const char* bsd_name(int num);
 const char* mach_name(int num);
 

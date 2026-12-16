@@ -1037,6 +1037,31 @@ int32_t volume_dev(int fd) {
   return volume_dev(host_path);
 }
 
+// fchmod_extended(fd, uid, gid, mode, xsecurity): the owner and the mode of a descriptor in
+// one call, as chmod_extended() does for a path. An id or a mode of -1 leaves it alone, and
+// ACLs are not kept. 0 or a Darwin errno.
+int fchmod_extended(int fd, uint32_t uid, uint32_t gid, int32_t mode) {
+  struct stat st;
+  if (fstat(fd, &st) != 0) return d::err(errno);
+  // Nothing asked for: no attribute is set and none is authorized, so this succeeds for
+  // anyone with the descriptor.
+  if (uid == 0xffffffffu && gid == 0xffffffffu && mode == -1) return 0;
+  d::apply_guest_mode(st, nullptr, fd);
+  const proc::Cred& cr = proc::cred();
+  // As fchown()'s and setattrlist's: the owner is the superuser's to move, and the group is
+  // the owner's to move, to one of its own.
+  if (uid != 0xffffffffu && uid != st.st_uid && cr.euid != 0) return d::EPERM_;
+  if (gid != 0xffffffffu && gid != st.st_gid && cr.euid != 0 &&
+      (st.st_uid != cr.euid || gid != cr.egid))
+    return d::EPERM_;
+  int r = 0;
+  if (uid != 0xffffffffu || gid != 0xffffffffu)
+    r = d::set_owner(nullptr, fd, uid == 0xffffffffu ? st.st_uid : uid,
+                     gid == 0xffffffffu ? st.st_gid : gid);
+  if (!r && mode != -1) r = d::set_guest_mode(nullptr, fd, static_cast<uint32_t>(mode));
+  return r;
+}
+
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   char hp[path::kMax], hp2[path::kMax], gpath[path::kMax];
   int e;
@@ -1112,7 +1137,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp))) { *out = Sys::fail(e); return true; }
       if (d::is_macos_sealed_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       if ((e = d::app_bundle_denies(hp, proc::cred().euid, proc::cred().egid, true))) { *out = Sys::fail(e); return true; }
-      bool rmd = isat && (a[2] & d::AT_REMOVEDIR_);
+      bool rmd = isat && (a[2] & (d::AT_REMOVEDIR_ | d::AT_REMOVEDIR_DATALESS_));
       if (rmd) ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
       *out = host(rmd ? rmdir(hp) : path::unlink_file(hp));
       return true;
@@ -1174,6 +1199,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     }
     case B_fchmod: {
       int r = d::set_guest_mode(nullptr, static_cast<int>(a[0]), static_cast<uint32_t>(a[1]));
+      *out = r ? Sys::fail(r) : Sys::ok();
+      return true;
+    }
+    case B_fchmod_extended: {
+      // (fd, uid, gid, mode, xsecurity): chmod_extended() on a descriptor.
+      int r = fchmod_extended(static_cast<int>(a[0]), static_cast<uint32_t>(a[1]),
+                              static_cast<uint32_t>(a[2]), static_cast<int32_t>(a[3]));
       *out = r ? Sys::fail(r) : Sys::ok();
       return true;
     }

@@ -191,6 +191,17 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   if (plen >= kMax) return darwin::ENAMETOOLONG_;
   if (plen == 0) return darwin::ENOENT_;
   memcpy(pending, guest, plen + 1);
+  // A trailing slash names a directory: XNU's namei adds that requirement to the lookup
+  // (REQUIREDIR) of the last component, so a file is ENOTDIR, a name that is not there
+  // ENOENT, and a symbolic link is followed even by a call that would not follow its last
+  // component (unlink("link/")). "." after the slash is that requirement, and the empty
+  // component before it is skipped like any other.
+  if (plen > 1 && pending[plen - 1] == '/') {
+    if (plen + 2 > kMax) return darwin::ENAMETOOLONG_;
+    pending[plen] = '.';
+    pending[plen + 1] = 0;
+    ++plen;
+  }
   // "/.nofollow/" (XNU vfs_lookup.c lookup_check_for_resolve_prefix) strips the prefix
   // and sets CN_NOFOLLOW_ANY: any symlink encountered during traversal fails with ELOOP
   // (including the final component when follow_last is true), while calls that do not
