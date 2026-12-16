@@ -741,7 +741,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
           if (kind == CAMERA_OUTPUT_PREVIEW && !still && tag == 0) {
             long long prod = __atomic_load_n(&idroidPreviewProduced, __ATOMIC_RELAXED);
             long long cons = __atomic_load_n(&idroidPreviewConsumed, __ATOMIC_RELAXED);
-            if (cons > 0 && prod - cons >= 2) {
+            if (cons > 0 && prod - cons >= 1) {
               ++perfDropped;
               continue;
             }
