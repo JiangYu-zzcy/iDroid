@@ -108,6 +108,26 @@ static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id in
   if (sample) {
     source = CMSampleBufferGetImageBuffer(sample);
     OSType format = source ? CVPixelBufferGetPixelFormatType(source) : 0;
+    // Bound preview latency: the camera graph can deliver faster than the layer's
+    // consumer (display/compositor under CPU contention), and its queue keeps every
+    // frame, so end-to-end lag grows to seconds. Drop frames already older than a
+    // small multiple of the pipeline baseline; when a newer frame is rendered the
+    // skipped ones are gone and only fresh frames remain. A lone frame (paused
+    // preview) is still drawn because no recent render marks the stream inactive.
+    bool nv12 = format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+                format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    CMTime sbPts0 = CMSampleBufferGetPresentationTimeStamp(sample);
+    CMTime cmNow0 = CMClockGetTime(CMClockGetHostTimeClock());
+    double age0 = CMTIME_IS_VALID(sbPts0)
+                      ? CMTimeGetSeconds(CMTimeSubtract(cmNow0, sbPts0)) * 1000.0 : -1.0;
+    static long long lastRenderNs;
+    static long long skipped;
+    if (nv12 && age0 > 280.0 && lastRenderNs && t0 - lastRenderNs < 5000000000LL) {
+      ++skipped;
+      if (skipped <= 5 || (skipped % 50) == 0)
+        camperf("PC skip n=%lld age=%.0f mono=%lld", skipped, age0, t0);
+      return;
+    }
     if (source) {
       CFTypeRef md = CVBufferGetAttachment(source, CFSTR("MetadataDictionary"), NULL);
       if (md && CFGetTypeID(md) == CFDictionaryGetTypeID()) {
@@ -131,6 +151,7 @@ static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id in
   long long t2 = camperf_ns();
   if (source) {
     static int64_t frames;
+    lastRenderNs = camperf_ns();
     ++frames;
     CMSampleBufferRef sb = copy ?: sample;
     CMTime sbPts = CMSampleBufferGetPresentationTimeStamp(sb);
