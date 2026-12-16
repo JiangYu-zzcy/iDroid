@@ -778,6 +778,9 @@ func jobCmd(args []string) error {
 	if err := ensureOwnJobs(*root); err != nil {
 		return err
 	}
+	if err := patchLocationdCohorting(*root); err != nil {
+		return err
+	}
 	if err := saveCPUOverlay(filepath.Join(*root, "private/preboot/Cryptexes/OS", iosCacheDir)); err != nil {
 		return err
 	}
