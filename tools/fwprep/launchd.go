@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v21\n"
+const launchdPruneVersion = "p1-2-v22\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -150,7 +150,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.telephonyutilities.callservicesd",
 	"com.apple.callverificationd",
 	"com.apple.voicemail.vmd",
-	"com.apple.imagent",
 	"com.apple.transparencyd",
 	"com.apple.StatusKitAgent",
 	"com.apple.sociallayerd",
@@ -229,6 +228,7 @@ var accountServiceLabels = []string{
 	"com.apple.cdpd",
 	"com.apple.followupd",
 	"com.apple.adid",
+	"com.apple.imagent",
 	"com.apple.ctkd",
 	"com.apple.identityservicesd",
 	"com.apple.syncdefaultsd",

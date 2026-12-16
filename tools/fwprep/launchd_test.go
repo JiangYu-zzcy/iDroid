@@ -255,7 +255,7 @@ func repruneRoot(t *testing.T, stamp string, fresh bool) {
 		"com.apple.jetpackassetd", "com.apple.duetexpertd", "com.apple.mobileassetd",
 		"com.apple.cloudd", "com.apple.apsd", "com.apple.appleaccountd",
 		"com.apple.appleidsetupd", "com.apple.akd", "com.apple.cdpd",
-		"com.apple.followupd", "com.apple.adid", "com.apple.ctkd",
+		"com.apple.followupd", "com.apple.adid", "com.apple.ctkd", "com.apple.imagent",
 		"com.apple.identityservicesd", "com.apple.syncdefaultsd",
 		"com.apple.findmy.findmylocated", "com.apple.icloud.findmydeviced",
 		"com.apple.icloud.searchpartyd",
