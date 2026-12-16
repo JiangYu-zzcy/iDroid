@@ -1,0 +1,436 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZhuanZhuCiYuan <zhuanzhuciyuan@aliyun.com>
+Date: Wed, 16 Dec 2026 08:48:42 +0800
+Subject: [PATCH] Read integer texture signedness from AIR type metadata
+
+H13FastPostDemosaicProc::postDemosaicProcStage_dotFix slice-writes an
+integer imageblock to texture slot 3 declared texture2d<short, write>. The
+lowered AIR call only names i16, so the slice write asked for the slot's
+StorageTextureFormat input at pipeline creation, before any bound texture
+can supply it, and the pipeline was refused.
+
+Decode the MSL texture type name's integer signedness into
+TextureArg::integer_signed in the AIR ABI and use it in integer_class when
+no storage format choice is supplied; an explicit choice still wins and
+keeps its StorageTextureNumericType fact. Update TextureArg constructors and
+add a parser unit test. Bump SEMANTICS_VERSION 2473 -> 2474 and
+RUNTIME_VERSION 2624 -> 2625.
+
+Not built locally.
+
+Signed-off-by: ZhuanZhuCiYuan <zhuanzhuciyuan@aliyun.com>
+---
+ crates/metal2vulkan-air/src/abi/args.rs       | 59 ++++++++++++-
+ crates/metal2vulkan-air/src/abi/mod.rs        | 10 ++-
+ crates/metal2vulkan-air/src/abi/tests.rs      |  2 +
+ crates/metal2vulkan-air/src/canon/tests.rs    |  3 +
+ .../src/canon/tests/table_copies.rs           |  1 +
+ .../src/canon/tests/texture_writes.rs         |  1 +
+ .../src/canon/tests/unobserved.rs             |  1 +
+ .../src/metal/binding.rs                      |  1 +
+ crates/metal2vulkan/src/cache/mod.rs          |  4 +-
+ .../metal2vulkan/src/lower/texture/slice.rs   | 85 ++++++++++++-------
+ crates/metal2vulkan/src/memory/handles.rs     |  1 +
+ crates/metal2vulkan/src/memory/plan/tests.rs  |  3 +
+ 12 files changed, 137 insertions(+), 34 deletions(-)
+
+diff --git a/crates/metal2vulkan-air/src/abi/args.rs b/crates/metal2vulkan-air/src/abi/args.rs
+index 8dff2202dcb10779fcf046e53bdeeda9da763056..245324962f4f3ebc831790977b9a028d835e3a75 100644
+--- a/crates/metal2vulkan-air/src/abi/args.rs
++++ b/crates/metal2vulkan-air/src/abi/args.rs
+@@ -5,7 +5,7 @@
+ //! set of attributes and requires some of them.
+ 
+ use super::keys::{Key, BUFFER_ACCESS, TEXTURE_ACCESS};
+-use super::md::{diag, kept_bytes, saw_str, Ops, Site, Tok};
++use super::md::{diag, kept_bytes, kept_diag, saw_str, Ops, Site, Tok};
+ use super::structs::Structs;
+ use super::{
+     AbiInt, AccelerationStructureKind, Access, ArgTypeInfo, BufferArg, Builtin, ControlPointField,
+@@ -154,6 +154,7 @@ struct Attrs {
+     size: Option<u32>,
+     align: Option<u32>,
+     type_name: Option<DiagName>,
++    integer_signed: Option<bool>,
+     name: Option<DiagName>,
+     unused: bool,
+     raster_order_group: Option<u32>,
+@@ -596,7 +597,11 @@ impl<'m> Cx<'m, '_> {
+                 }
+                 Key::ArgTypeSize => a.size = Some(ops.u32(name)?),
+                 Key::ArgTypeAlignSize => a.align = Some(ops.u32(name)?),
+-                Key::ArgTypeName => a.type_name = Some(ops.diag(name, self.meter)?),
++                Key::ArgTypeName => {
++                    let bytes = ops.string(name)?;
++                    a.integer_signed = texture_integer_signed(bytes);
++                    a.type_name = Some(kept_diag(bytes, self.meter)?);
++                }
+                 Key::ArgName => a.name = Some(ops.diag(name, self.meter)?),
+                 Key::ArgUnused => a.unused = true,
+                 Key::RasterOrderGroup => a.raster_order_group = Some(ops.u32(name)?),
+@@ -783,6 +788,7 @@ impl<'m> Cx<'m, '_> {
+                     location: a.location(site)?,
+                     access,
+                     raster_order_group: a.raster_order_group,
++                    integer_signed: a.integer_signed,
+                 })
+             }
+             Key::Sampler => {
+@@ -1347,3 +1353,52 @@ pub(super) fn key_of(ops: &mut Ops<'_>) -> Result<Key, Error> {
+     let s = ops.string(None)?;
+     Key::parse(s).ok_or_else(|| ops.site.unknown(None, saw_str(s)))
+ }
++
++/// The signedness an `air.arg_type_name` MSL texture type states for an integer texel type:
++/// `texture2d<short, write>` signed, `texture2d<ushort, write>` unsigned, a nested
++/// `array<texture2d<int, write>, 4>` the same; `None` for a float texel type or a name that
++/// states no integer type. The element type the lowered AIR call names (`i16`, `i32`) carries
++/// no signedness, so an integer imageblock slice write's texel class reads this declaration.
++fn texture_integer_signed(bytes: &[u8]) -> Option<bool> {
++    let name = std::str::from_utf8(bytes).ok()?;
++    let start = name.find("texture")?;
++    let open = name[start..].find('<')? + start;
++    let close = name[open + 1..].find([',', '>'])? + open + 1;
++    match name[open + 1..close].trim() {
++        "char" | "short" | "int" | "long" => Some(true),
++        "uchar" | "ushort" | "uint" | "ulong" => Some(false),
++        _ => None,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::texture_integer_signed;
++
++    /// The texture argument's MSL type name keeps the integer signedness the AIR element type
++    /// loses: signed and unsigned scalars, nested array names, and no answer for floats or a
++    /// name with no integer texture type.
++    #[test]
++    fn a_texture_type_name_states_integer_signedness() {
++        assert_eq!(
++            texture_integer_signed(b"texture2d<short, write>"),
++            Some(true)
++        );
++        assert_eq!(
++            texture_integer_signed(b"texture2d<ushort, write>"),
++            Some(false)
++        );
++        assert_eq!(
++            texture_integer_signed(b"array<texture2d<int, read_write>, 4>"),
++            Some(true)
++        );
++        assert_eq!(
++            texture_integer_signed(b"texture2d_array<uint, sample>"),
++            Some(false)
++        );
++        assert_eq!(texture_integer_signed(b"texture2d<float, sample>"), None);
++        assert_eq!(texture_integer_signed(b"texture2d<half, write>"), None);
++        assert_eq!(texture_integer_signed(b"sampler"), None);
++        assert_eq!(texture_integer_signed(b"texture2d<unknown, read>"), None);
++    }
++}
+diff --git a/crates/metal2vulkan-air/src/abi/mod.rs b/crates/metal2vulkan-air/src/abi/mod.rs
+index ff56dfe0f4e7589707b04112b1fc8142f3f507d9..b48bf8080f000b649a6fb15acb8a1ad84c24f4da 100644
+--- a/crates/metal2vulkan-air/src/abi/mod.rs
++++ b/crates/metal2vulkan-air/src/abi/mod.rs
+@@ -15,7 +15,9 @@
+ //!   as its location's key, or, where it read a string the ABI does not define or an operand left
+ //!   over, that string or the operand's shape ([`InputError`]'s Display: `saw "air.no_such_key"`).
+ //! - Names (`air.arg_name`, `air.arg_type_name`, struct member and type names, constant names)
+-//!   are kept as [`DiagName`]s for diagnostics and never decide anything. The varying user key
++//!   are kept as [`DiagName`]s for diagnostics and never decide anything, save that a texture
++//!   argument's `air.arg_type_name` states the integer signedness its AIR element type loses,
++//!   decoded into [`TextureArg::integer_signed`]. The varying user key
+ //!   (`generated(..)`, `user(..)`) is the Metal interface-matching ABI and is compared for
+ //!   equality only ([`UserKey`]).
+ //!
+@@ -548,6 +550,12 @@ pub struct TextureArg {
+     pub access: Access,
+     /// `air.raster_order_group`.
+     pub raster_order_group: Option<u32>,
++    /// The signedness of the texture's integer texel type where `air.arg_type_name` spells an
++    /// integer type: `Some(true)` for `short`/`int`/`char`/`long`, `Some(false)` for
++    /// `ushort`/`uint`/`uchar`/`ulong`, `None` for a float type or where the name states
++    /// no signed integer type. The lowered AIR call's element type carries no signedness, so an
++    /// integer slice write's texel class reads it here.
++    pub integer_signed: Option<bool>,
+ }
+ 
+ /// An argument-table object other than a buffer, texture, or sampler.
+diff --git a/crates/metal2vulkan-air/src/abi/tests.rs b/crates/metal2vulkan-air/src/abi/tests.rs
+index b2b3e5c9b5de4a241f4dc049b0bb85053cdae44d..df3f71644ee57f02ae201a560ac29cd2930b6d87 100644
+--- a/crates/metal2vulkan-air/src/abi/tests.rs
++++ b/crates/metal2vulkan-air/src/abi/tests.rs
+@@ -237,6 +237,7 @@ fn kernel_roles_decode() {
+                     location: slot(2),
+                     access: Access::Sample,
+                     raster_order_group: None,
++                    integer_signed: None,
+                 })
+             ),
+             (2, ParamRole::Sampler { location: slot(3) }),
+@@ -5512,6 +5513,7 @@ fn reach_texture(index: u32, access: Access) -> ParamRole {
+         location: reach_slot(index),
+         access,
+         raster_order_group: None,
++        integer_signed: None,
+     })
+ }
+ 
+diff --git a/crates/metal2vulkan-air/src/canon/tests.rs b/crates/metal2vulkan-air/src/canon/tests.rs
+index 5212eaa9fe4a6a489dd8c942ad701abffdac2bf5..f12f7a2d953d23b8d376b81aa03f728789f5a27c 100644
+--- a/crates/metal2vulkan-air/src/canon/tests.rs
++++ b/crates/metal2vulkan-air/src/canon/tests.rs
+@@ -4312,6 +4312,7 @@ fn absent_sample(gone: u32, how: SampleUse) -> Result<Entry, Error> {
+             location: at(0),
+             access: Access::Sample,
+             raster_order_group: None,
++            integer_signed: None,
+         }),
+         predicate: gate(0),
+         name: Some(DiagName::new("tex")),
+@@ -4738,6 +4739,7 @@ fn argument_table_slots_past_metal_s_tables_are_invalid_input() {
+                 location,
+                 access: Access::Read,
+                 raster_order_group: None,
++                integer_signed: None,
+             })
+         }
+     };
+@@ -4917,6 +4919,7 @@ fn arguments_at_overlapping_slots_of_one_table_are_an_invalid_request() {
+             location,
+             access,
+             raster_order_group: None,
++            integer_signed: None,
+         })
+     };
+     let refused = |r: Result<(), Error>, index: u32, count: u32| {
+diff --git a/crates/metal2vulkan-air/src/canon/tests/table_copies.rs b/crates/metal2vulkan-air/src/canon/tests/table_copies.rs
+index 9747b3e7f55d5fae09aa12676e4df25436626fd9..f2b00385cdf802d03403e6836609e792a63ff081 100644
+--- a/crates/metal2vulkan-air/src/canon/tests/table_copies.rs
++++ b/crates/metal2vulkan-air/src/canon/tests/table_copies.rs
+@@ -111,6 +111,7 @@ fn table_copy(what: Copied) -> Result<Entry, Error> {
+             },
+             access: Access::Read,
+             raster_order_group: None,
++            integer_signed: None,
+         }),
+         name: Some(DiagName::new("ts")),
+         ..buffer(0, 0)
+diff --git a/crates/metal2vulkan-air/src/canon/tests/texture_writes.rs b/crates/metal2vulkan-air/src/canon/tests/texture_writes.rs
+index 6a76ea438a2163151b761c571077dd312197665a..3fc9483746c13ff73acdaa807433d8ed01e1c3e1 100644
+--- a/crates/metal2vulkan-air/src/canon/tests/texture_writes.rs
++++ b/crates/metal2vulkan-air/src/canon/tests/texture_writes.rs
+@@ -17,6 +17,7 @@ fn texture(access: Access) -> ParamBinding {
+             },
+             access,
+             raster_order_group: None,
++            integer_signed: None,
+         }),
+         ..buffer(0, 0)
+     }
+diff --git a/crates/metal2vulkan-air/src/canon/tests/unobserved.rs b/crates/metal2vulkan-air/src/canon/tests/unobserved.rs
+index 842ac8315551f543f01a31ae416f9030dae1527d..85332ad8b94505d8682c6eaf20631948ccc449a5 100644
+--- a/crates/metal2vulkan-air/src/canon/tests/unobserved.rs
++++ b/crates/metal2vulkan-air/src/canon/tests/unobserved.rs
+@@ -35,6 +35,7 @@ fn entry(body: impl FnOnce(&mut FunctionBuilder<'_>)) -> Entry {
+             },
+             access: Access::Write,
+             raster_order_group: None,
++            integer_signed: None,
+         }),
+         ..buffer(2, 0)
+     };
+diff --git a/crates/metal2vulkan-validation/src/metal/binding.rs b/crates/metal2vulkan-validation/src/metal/binding.rs
+index fae4f50d32fc49852ae1cfc930116ffde256043a..39163545d08136db27cb02dfc7175f0d038ea38f 100644
+--- a/crates/metal2vulkan-validation/src/metal/binding.rs
++++ b/crates/metal2vulkan-validation/src/metal/binding.rs
+@@ -138,6 +138,7 @@ mod tests {
+             location: slot(index),
+             access,
+             raster_order_group: None,
++            integer_signed: None,
+         })
+     }
+ 
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index fef4b97160c2cfef07bb7cf543716f09e05ce905..aa3290138de5468ed97b24348f13c194f1d549ac 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2473;
++pub const SEMANTICS_VERSION: u32 = 2474;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 630;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2624;
++pub const RUNTIME_VERSION: u32 = 2625;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
+diff --git a/crates/metal2vulkan/src/lower/texture/slice.rs b/crates/metal2vulkan/src/lower/texture/slice.rs
+index b8a5033cf93b2cace2e1f9b924bbcac5b51f8c0d..7618714f7aab887ece1197754ef44dcfdf3374ef 100644
+--- a/crates/metal2vulkan/src/lower/texture/slice.rs
++++ b/crates/metal2vulkan/src/lower/texture/slice.rs
+@@ -35,9 +35,10 @@
+ //! whose roots are all imageblock cells at one exact in-cell offset (in a tile function whose pass
+ //! keeps fewer bytes of its cells, `LoweringInputs::kept_imageblock_bytes`, a field within them),
+ //! and a static texture slot or a heap element (a texture loaded from an argument buffer), not a
+-//! switch. An integer element spells no signedness (neither the AIR symbol nor the texture
+-//! argument's ABI metadata carries one): its texel class is the slot's from another operation, else
+-//! the numeric type of the format bound there, the slot's `StorageTextureFormat` input on every
++//! switch. An integer element spells no signedness in the AIR symbol; its texel class is the
++//! slot's from another operation, else the integer signedness the texture argument's MSL type
++//! name states (`air.arg_type_name`, decoded into `TextureArg::integer_signed`), else the
++//! numeric type of the format bound there, the slot's `StorageTextureFormat` input on every
+ //! profile (a formatless choice keeps the type, `RuntimeFact::StorageTextureNumericType`).
+ //!
+ //! A heap element is written as a heap `write` writes it: through its group's formatless storage
+@@ -45,6 +46,7 @@
+ //! (the texel does not depend on the member's format, so no binder check is needed). An integer
+ //! element's class is the group's from another operation (no slot has a format input to give it).
+ 
++use crate::air::abi::{AbiInt, ParamRole};
+ use crate::air::intrinsics::{Elem, TexRole, Texture};
+ use crate::air::ir::{InstId, Value, ValueId};
+ use crate::budget::Meter;
+@@ -113,14 +115,33 @@ fn is_flag(cx: &SelectCx<'_>, v: Value, b: bool) -> bool {
+     super::const_int(cx, v) == Some(u64::from(b))
+ }
+ 
++/// The signedness the texture parameter covering `slot` states in its MSL type name
++/// (`air.arg_type_name`, `TextureArg::integer_signed`): the one place the metadata keeps the
++/// signedness the lowered integer element type loses.
++fn texture_arg_signed(cx: &SelectCx<'_>, slot: SlotRef) -> Option<bool> {
++    cx.entry.ep.params.iter().find_map(|p| {
++        let ParamRole::Texture(t) = &p.role else {
++            return None;
++        };
++        let (AbiInt::Const(first), AbiInt::Const(count)) = (t.location.index, t.location.count)
++        else {
++            return None;
++        };
++        let end = first.checked_add(count)?;
++        (slot.index >= first && slot.index < end)
++            .then_some(t.integer_signed)
++            .flatten()
++    })
++}
++
+ /// The texel class of an integer element written to `slot`: the slot's from another operation,
+-/// else the numeric type of the format bound there, which the caller states in the slot's
+-/// `StorageImageChoice` (an input on every profile: `NeedsInput(StorageTextureFormat)` without
+-/// one). The choice's declared format gives the type, or, for a formatless choice, the type it
+-/// keeps (`StorageImageChoice::numeric`); the function then depends on it
+-/// (`RuntimeFact::StorageTextureNumericType`), so the binder keys the slot's choice even where a
+-/// formatless declaration serves its format. A bound float format leaves the element's texels
+-/// undefined: refused.
++/// else the signedness the texture argument's MSL type name states, else the numeric type of the
++/// format bound there, which the caller states in the slot's `StorageImageChoice` (an input on
++/// every profile: `NeedsInput(StorageTextureFormat)` without one). The choice's declared format
++/// gives the type, or, for a formatless choice, the type it keeps (`StorageImageChoice::numeric`);
++/// the function then depends on it (`RuntimeFact::StorageTextureNumericType`), so the binder keys
++/// the slot's choice even where a formatless declaration serves its format. A bound float format
++/// leaves the element's texels undefined: refused.
+ fn integer_class(cx: &mut SelectCx<'_>, slot: SlotRef) -> Result<TexelClass, Error> {
+     let seen = cx
+         .families
+@@ -130,26 +151,32 @@ fn integer_class(cx: &mut SelectCx<'_>, slot: SlotRef) -> Result<TexelClass, Err
+         .and_then(|s| s.texel);
+     let class = match seen {
+         Some(c) => Some(c),
+-        None => {
+-            let Some(choice) = cx.inputs.storage_images.get(&slot) else {
+-                return Err(Error::NeedsInput(RuntimeInput::StorageTextureFormat {
+-                    slot,
+-                }));
+-            };
+-            let numeric = if choice.vk_format == crate::vk::Format::UNDEFINED {
+-                choice.numeric
+-            } else {
+-                crate::bind::neutral::numeric_type(choice.vk_format)
+-            };
+-            cx.facts
+-                .insert(RuntimeFact::StorageTextureNumericType { slot });
+-            match numeric {
+-                Some(SampledType::Sint) => Some(TexelClass::Sint),
+-                Some(SampledType::Uint) => Some(TexelClass::Uint),
+-                Some(SampledType::Uint64) => Some(TexelClass::Uint64),
+-                Some(SampledType::Float) | None => None,
++        None => match cx.inputs.storage_images.get(&slot) {
++            Some(choice) => {
++                let numeric = if choice.vk_format == crate::vk::Format::UNDEFINED {
++                    choice.numeric
++                } else {
++                    crate::bind::neutral::numeric_type(choice.vk_format)
++                };
++                cx.facts
++                    .insert(RuntimeFact::StorageTextureNumericType { slot });
++                match numeric {
++                    Some(SampledType::Sint) => Some(TexelClass::Sint),
++                    Some(SampledType::Uint) => Some(TexelClass::Uint),
++                    Some(SampledType::Uint64) => Some(TexelClass::Uint64),
++                    Some(SampledType::Float) | None => None,
++                }
+             }
+-        }
++            None => match texture_arg_signed(cx, slot) {
++                Some(true) => Some(TexelClass::Sint),
++                Some(false) => Some(TexelClass::Uint),
++                None => {
++                    return Err(Error::NeedsInput(RuntimeInput::StorageTextureFormat {
++                        slot,
++                    }))
++                }
++            },
++        },
+     };
+     match class {
+         Some(c @ (TexelClass::Sint | TexelClass::Uint)) => Ok(c),
+diff --git a/crates/metal2vulkan/src/memory/handles.rs b/crates/metal2vulkan/src/memory/handles.rs
+index b82eb6246df9d2908641a71df937cfabb93b22f3..28b44237ee9e7d2848df42c186c3c979e89ab354 100644
+--- a/crates/metal2vulkan/src/memory/handles.rs
++++ b/crates/metal2vulkan/src/memory/handles.rs
+@@ -1894,6 +1894,7 @@ mod tests {
+                         },
+                         access: Access::Sample,
+                         raster_order_group: None,
++                        integer_signed: None,
+                     }),
+                     ty: ArgTypeInfo {
+                         size: None,
+diff --git a/crates/metal2vulkan/src/memory/plan/tests.rs b/crates/metal2vulkan/src/memory/plan/tests.rs
+index a74f856c2119dd1687f398a1e99dd7094e445da9..8df7c48a05248ba35d4fd7654ee7f268d037deb6 100644
+--- a/crates/metal2vulkan/src/memory/plan/tests.rs
++++ b/crates/metal2vulkan/src/memory/plan/tests.rs
+@@ -45,6 +45,7 @@ fn texture(index: u32) -> ParamRole {
+         location: slot(index),
+         access: Access::Read,
+         raster_order_group: None,
++        integer_signed: None,
+     })
+ }
+ 
+@@ -1710,6 +1711,7 @@ fn a_texture_array_parameter_is_a_pointer_to_its_handles() {
+             },
+             access: Access::Sample,
+             raster_order_group: None,
++            integer_signed: None,
+         }),
+     );
+     let mut t = Value::Arg(crate::air::ir::ArgIdx::new(0));
+@@ -1771,6 +1773,7 @@ fn a_handle_array_load_laid_out_before_its_gep_is_not_dynamic() {
+             },
+             access: Access::Sample,
+             raster_order_group: None,
++            integer_signed: None,
+         }),
+     );
+     let e = k.build(|fb| {
