@@ -235,8 +235,9 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
       }
     } else {
       g_kevent_requested[0].store(false);
-      n = kevent::workq_collect(changes, nchanges, list, data, kKeventDataSize, &left, false);
-      if (kevent::workq_pending(false)) kevent_request(false);
+      bool pending;
+      n = kevent::workq_collect(changes, nchanges, list, data, kKeventDataSize, &left, false, &pending);
+      if (pending) kevent_request(false);
       if (n <= 0) return false;
     }
     r.x[3] = list;

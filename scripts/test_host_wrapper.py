@@ -42,6 +42,7 @@ EXPECTED_HOST_ORDER = [
     "displayeventportstest",
     "peerwatchtest",
     "keventidletest",
+    "keventservicetest",
     "vulkanadapttest",
     "gpuperftest",
     "cputopotest",

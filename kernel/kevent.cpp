@@ -337,7 +337,9 @@ void activate(int i) {
       threads::workloop_request(q.wl_id, q.wl_qos);
     }
   } else if (q.workq) {
-    threads::kevent_request(is_manager(k.kev.qos));
+    // An in-flight Mach lookup owns this knote. The collector checks for
+    // remaining work after clearing busy, including this activation.
+    if (!k.busy) threads::kevent_request(is_manager(k.kev.qos));
   } else {
     signal_kq(k.kq);
   }
@@ -913,7 +915,6 @@ constexpr int kRecs = 160;
 Rec g_recs[kRecs];
 std::atomic<uint32_t> g_busy_seq{0};
 uint32_t g_busy_waiters = 0;
-uint32_t g_collecting_thread = 0;  // the workloop thread collecting now (under g_lock)
 std::atomic<uint32_t> g_rec_next{0};
 void record(char what, int kq, const Kev& k, int err = 0) {
   uint32_t i = g_rec_next.fetch_add(1) % kRecs;
@@ -1255,7 +1256,9 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         uint64_t cur;
         memcpy(&cur, reinterpret_cast<void*>(k.kev.ext[1]), 8);
         uint32_t lock_owner = static_cast<uint32_t>(cur) & ~3u;
-        if (lock_owner && (lock_owner | 3u) != g_collecting_thread) {
+        // A preceding Mach receive can drop g_lock and let another workloop
+        // collect. Only this queue's servicer can already own its drain lock.
+        if (lock_owner && (lock_owner | 3u) != g_kqs[k.kq].servicer) {
           k.active = true;  // looked at again when the workloop changes (the unlock pokes it)
           ILOG(kTrap, "  wl thread request %#llx held: queue owned by %#x", (unsigned long long)k.kev.ident,
                lock_owner | 3u);
@@ -1661,7 +1664,6 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
   // (the servicer rescans for work when it finishes), or later activations would see
   // a request outstanding forever and never ask for a thread. Its changes still apply:
   // a thread that served the queue earlier returns with the re-enables of what it handled.
-  bool other_servicer = g_kqs[kq].servicing && g_kqs[kq].servicer != thread;
   if (!returning) g_kqs[kq].requested = false;
   // Changes that fail come back to the thread as EV_ERROR events (libdispatch redrives
   // ESTALE ones), ahead of the ready events.
@@ -1684,7 +1686,9 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
   uint64_t top = data_buf + data_size;
   Kev evs[16];
   for (int i = 0; i < nerr; ++i) evs[i] = errs[i];
-  if (other_servicer) {
+  // Applying a change can drop g_lock (e.g. EV_ENABLE checks a Mach port).
+  // Check the current servicer now, not the one observed before the changes.
+  if (q.servicing && q.servicer != thread) {
     // Only the failed changes go back; the servicer picks up what the changes enabled.
     memcpy(reinterpret_cast<void*>(list), evs, static_cast<size_t>(nerr) * 72);
     memcpy(reinterpret_cast<void*>(list - 8), &id, 8);
@@ -1708,9 +1712,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
       }
     }
   }
-  g_collecting_thread = thread;
   int n = nerr + collect(kq, evs + nerr, 16 - nerr, &top, data_buf, true);
-  g_collecting_thread = 0;
   for (int j = 0; j < nheld; ++j) g_knotes[held[j]].enabled = true;
   q.servicing = n > 0;
   q.servicer = n > 0 ? thread : 0;
@@ -2195,8 +2197,20 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
   }
 }
 
+static bool workq_pending_locked(bool manager) {
+  if (g_workq_kq < 0) return false;
+  for (uint16_t cur = g_kqs[g_workq_kq].knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
+    Knote& k = g_knotes[cur - 1];
+    // Match collect(): a second worker cannot produce a busy knote. Asking
+    // for one here can chain empty requests until the first lookup returns.
+    if (k.enabled && k.active && !k.busy && is_manager(k.kev.qos) == manager)
+      return true;
+  }
+  return false;
+}
+
 int workq_collect(uint64_t changes, int nchanges, uint64_t list, uint64_t data_buf,
-                  uint64_t data_size, uint64_t* data_left, bool manager) {
+                  uint64_t data_size, uint64_t* data_left, bool manager, bool* pending) {
   KevHold h;
   int kq = workq_kq();
   for (int i = 0; i < nchanges; ++i) {
@@ -2207,6 +2221,7 @@ int workq_collect(uint64_t changes, int nchanges, uint64_t list, uint64_t data_b
   uint64_t top = data_buf + data_size;
   Kev evs[16];
   int n = collect(kq, evs, 16, &top, data_buf, true, manager ? 1 : 0);
+  if (pending) *pending = workq_pending_locked(manager);
   memcpy(reinterpret_cast<void*>(list), evs, static_cast<size_t>(n) * 72);
   for (int i = 0; i < n; ++i)
     ILOG(kTrap, "  kev deliver ident %#llx filter %d flags %#x fflags %#x data %lld",
@@ -2227,13 +2242,7 @@ void workq_apply(uint64_t changes, int nchanges) {
 
 bool workq_pending(bool manager) {
   KevHold h;
-  if (g_workq_kq < 0) return false;
-  for (uint16_t cur = g_kqs[g_workq_kq].knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
-    Knote& k = g_knotes[cur - 1];
-    if (k.enabled && k.active && is_manager(k.kev.qos) == manager)
-      return true;
-  }
-  return false;
+  return workq_pending_locked(manager);
 }
 
 // Every kqueue of this process with its workloop state and its knotes (crash reports).
