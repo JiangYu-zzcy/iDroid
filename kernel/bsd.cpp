@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <linux/magic.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <string>
@@ -15,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -1241,6 +1243,12 @@ bool synthetic_device(const char* host_path) {
   bool raw;
   uint32_t rdev;
   return !strcmp(host_path, torch::kDevice) || disk_node(host_path, &raw, &rdev, nullptr);
+}
+
+// An anonymous pipe has no name in the guest: its pathconf answers only PIPE_BUF.
+static bool anonymous_pipe(int fd) {
+  struct statfs fs;
+  return fstatfs(fd, &fs) == 0 && fs.f_type == PIPEFS_MAGIC;
 }
 
 bool is_anonymous_pipe(int fd) { return anonymous_pipe(fd); }
