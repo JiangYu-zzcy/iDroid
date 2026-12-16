@@ -14,6 +14,9 @@
 
 static inline int camperf_fd(void) {
   static int fd = -2;
+  // Per-frame logging is opt-in from the Android app's developer diagnostics switch;
+  // the flag lives in the guest's persistent Media directory so it survives a boot.
+  if (access("/private/var/mobile/Media/iDroidCameraPerf", F_OK) != 0) return -1;
   if (fd == -2) {
     fd = open("/private/var/tmp/camperf.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
     if (fd < 0)

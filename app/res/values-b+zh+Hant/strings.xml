@@ -294,4 +294,6 @@
     <string name="running_channel">系統執行中</string>
     <string name="running_title">iOS 正在執行</string>
     <string name="running_text">在後臺保持執行，以便通知和計時器繼續工作。</string>
+    <string name="camera_diagnostics">相機診斷日誌</string>
+    <string name="camera_diagnostics_detail">將每幀相機的耗時寫入 logcat 和 camperf.log 用於排查問題；下次開啟相機時生效。</string>
 </resources>

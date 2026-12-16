@@ -324,4 +324,6 @@
     <string name="settings_shutdown_all_confirm">모든 인스턴스를 끌까요?</string>
     <string name="settings_shutdown_all_confirm_detail">실행 중인 모든 iDroid 시스템이 멈추고 앱이 닫힙니다. 설치된 앱과 데이터는 유지됩니다.</string>
     <string name="settings_shutdown_all_detail">실행 중인 모든 iDroid 시스템을 멈추고 앱을 닫아 메모리를 확보합니다</string>
+    <string name="camera_diagnostics">카메라 진단 로그</string>
+    <string name="camera_diagnostics_detail">카메라의 프레임별 처리 시간을 logcat과 camperf.log에 기록합니다(디버그용). 다음에 카메라를 열 때 적용됩니다.</string>
 </resources>

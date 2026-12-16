@@ -350,4 +350,6 @@
     <string name="running_channel">System running</string>
     <string name="running_title">iOS is running</string>
     <string name="running_text">Kept running in the background, so its notifications and timers go on.</string>
+    <string name="camera_diagnostics">Camera diagnostics</string>
+    <string name="camera_diagnostics_detail">Write per-frame camera timing to logcat and camperf.log for debugging; takes effect the next time the camera opens.</string>
 </resources>

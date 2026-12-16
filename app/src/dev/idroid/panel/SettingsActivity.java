@@ -493,6 +493,9 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.logs_text), getString(R.string.logs_text_detail), v -> previewLogs());
         if (collecting) logsDetail.setText(R.string.logs_collecting);
         g = group(getString(R.string.settings_developer_diagnostics));
+        ui.switchRow(g, getString(R.string.camera_diagnostics), getString(R.string.camera_diagnostics_detail),
+                CameraLink.diagnostics(this),
+                (button, checked) -> CameraLink.setDiagnostics(this, checked));
         row(g, getString(R.string.diag_title), null, v -> diagnostics.show(this));
         row(g, getString(R.string.exit_title), getString(R.string.exit_detail), v -> ExitReport.preview(this));
         if (Device.current(this).ios())

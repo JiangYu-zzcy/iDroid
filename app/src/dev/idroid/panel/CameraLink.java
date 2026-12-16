@@ -50,8 +50,17 @@ final class CameraLink implements Closeable {
     static final String ENABLED = "iphone_camera_enabled";
     static final String HAS_WIDE = "camera_has_ultra_wide";
     static final String PREFER_WIDE = "iphone_prefer_ultra_wide";
+    static final String DIAGNOSTICS = "camera_diagnostics";
+    /** Per-frame camera timing logs (logcat iDroidCamPerf and guest camperf.log) are opt-in. */
+    static boolean diagnostics(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(DIAGNOSTICS, false);
+    }
+    static void setDiagnostics(Context c, boolean on) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(DIAGNOSTICS, on).apply();
+    }
     static final int REQUEST = 71;
     private final Activity activity;
+    private final boolean diag;
     private final HandlerThread thread = new HandlerThread("camera-frames");
     private final Handler handler;
     private final HandlerThread socketThread = new HandlerThread("camera-socket");
@@ -143,6 +152,22 @@ final class CameraLink implements Closeable {
 
     CameraLink(Activity activity) throws IOException {
         this.activity = activity;
+        this.diag = diagnostics(activity);
+        // The guest camera provider checks this file before writing camperf.log; keep it in
+        // step with the setting so diagnostics are off by default on a normal boot.
+        File camperfFlag = new File(Kernel.home(activity), "root/private/var/mobile/Media/iDroidCameraPerf");
+        try {
+            if (diag) {
+                File parent = camperfFlag.getParentFile();
+                if (parent != null) parent.mkdirs();
+                camperfFlag.createNewFile();
+            } else {
+                camperfFlag.delete();
+                new File(Kernel.home(activity), "root/private/var/tmp/camperf.log").delete();
+            }
+        } catch (IOException e) {
+            Log.w("iDroidCamera", "camera diagnostics flag: " + e);
+        }
         path = new File(Kernel.home(activity), "camera.sock");  // beside the root: where ikernel looks
         path.delete();
         bound = new LocalSocket(LocalSocket.SOCKET_STREAM);
@@ -278,8 +303,15 @@ final class CameraLink implements Closeable {
                 Integer rotation = scalerRotation(info, degrees);
                 int softwareRotation = rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE
                         ? 0 : degrees;
+                final Runnable openTimeout = () -> {
+                    if (opened != generation || current != client || closed || paused || camera != null) return;
+                    Log.w("iDroidCamera", "camera open timeout");
+                    disconnect(client.socket);
+                };
+                handler.postDelayed(openTimeout, 5000);
                 manager.openCamera(id, new CameraDevice.StateCallback() {
                     @Override public void onOpened(CameraDevice device) {
+                        handler.removeCallbacks(openTimeout);
                         if (opened != generation || current != client || closed || paused) {
                             device.close();
                             return;
@@ -291,6 +323,7 @@ final class CameraLink implements Closeable {
                         startPreview(client, sizes, info);
                     }
                     @Override public void onDisconnected(CameraDevice device) {
+                        handler.removeCallbacks(openTimeout);
                         if (opened != generation) { device.close(); return; }
                         if (camera == device) releaseCamera();
                         else device.close();
@@ -298,6 +331,7 @@ final class CameraLink implements Closeable {
                         lose();  // the guest stays: iOS does not reconnect a cut stream
                     }
                     @Override public void onError(CameraDevice device, int error) {
+                        handler.removeCallbacks(openTimeout);
                         if (opened != generation) { device.close(); return; }
                         Log.w("iDroidCamera", "Camera error " + error);
                         if (camera == device) releaseCamera();
@@ -808,7 +842,7 @@ final class CameraLink implements Closeable {
         final AtomicInteger perfSeq = new AtomicInteger();
         final AtomicInteger perfDrop = new AtomicInteger();
         final long[] lastCallbackNs = {0};
-        Log.i("iDroidCamPerf", String.format(Locale.US, "pipe tag=%d %dx%d rot=%d maxImages=%d",
+        if (diag) Log.i("iDroidCamPerf", String.format(Locale.US, "pipe tag=%d %dx%d rot=%d maxImages=%d",
                 tag, width, height, rotation, maxImages));
         images.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
             private boolean sending;
@@ -865,7 +899,7 @@ final class CameraLink implements Closeable {
                 final boolean dir = isDirect;
                 final int head = frame[0];
                 int luma = -1;
-                if (tag == 0) {
+                if (diag && tag == 0) {
                     long sum = 0; int cnt = 0;
                     for (int i = payload; i < payload + width * height; i += 211) { sum += frame[i] & 0xff; cnt++; }
                     if (cnt > 0) luma = (int) (sum / cnt);
@@ -880,7 +914,7 @@ final class CameraLink implements Closeable {
                         out.write(frame);
                     } catch (IOException e) { failed = true; disconnect(client.socket); }
                     long w1 = SystemClock.elapsedRealtimeNanos();
-                    Log.i("iDroidCamPerf", String.format(Locale.US,
+                    if (diag) Log.i("iDroidCamPerf", String.format(Locale.US,
                             "A tag=%d n=%d drop=%d gap=%.1f age=%.1f copy=%.1f queue=%.1f write=%.1f dir=%s head=%d %dx%d ts=%d mono=%d luma=%d fail=%b",
                             tag, seq, drops, gap / 1e6, (acq - ts) / 1e6, copy / 1e6,
                             Math.max(0, (w0 - acq - copy)) / 1e6, (w1 - w0) / 1e6,

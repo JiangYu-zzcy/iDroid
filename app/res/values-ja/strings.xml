@@ -314,4 +314,6 @@
     <string name="running_channel">システム実行中</string>
     <string name="running_title">iOS を実行中</string>
     <string name="running_text">通知やタイマーが動作し続けるよう、バックグラウンドで実行を維持しています。</string>
+    <string name="camera_diagnostics">カメラ診断ログ</string>
+    <string name="camera_diagnostics_detail">カメラのフレームごとの処理時間を logcat と camperf.log に記録します（デバッグ用）。次にカメラを開いたときに有効になります。</string>
 </resources>

@@ -319,4 +319,6 @@
     <string name="running_channel">Sistem berjalan</string>
     <string name="running_title">iOS sedang berjalan</string>
     <string name="running_text">Tetap berjalan di latar belakang agar notifikasi dan timer-nya terus aktif.</string>
+    <string name="camera_diagnostics">Diagnostik kamera</string>
+    <string name="camera_diagnostics_detail">Tulis waktu pemrosesan kamera per frame ke logcat dan camperf.log untuk debugging; berlaku saat kamera dibuka berikutnya.</string>
 </resources>
