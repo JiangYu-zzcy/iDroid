@@ -129,7 +129,7 @@ class LockdownServer(socketserver.ThreadingTCPServer):
         with self.services_lock:
             if identifier in self.services:
                 return self.services[identifier][1]
-            listener = ServiceListener(("0.0.0.0", 0), identifier, self.verbose)
+            listener = ServiceListener(("0.0.0.0", 0), identifier, self.verbose, self.values)
             port = listener.server_address[1]
             if self.usbmuxd is not None:
                 self.usbmuxd.register_port(port)
@@ -150,9 +150,10 @@ class ServiceListener(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, addr, identifier, verbose=False):
+    def __init__(self, addr, identifier, verbose=False, values=None):
         self.identifier = identifier
         self.verbose = verbose
+        self.values = values or {}
         super().__init__(addr, ServiceHandler)
 
 
@@ -518,14 +519,407 @@ class UsbmuxdHandler(socketserver.BaseRequestHandler):
                 pass
 
 
+
+# ---- AFC (Apple File Conduit) over the ADB bridge -------------------------------------
+#
+# The service exposes the iPhone's user media directory (/private/var/mobile/Media) as "/",
+# which is the root desktop iOS file tools expect from com.apple.afc. Reads and writes go
+# through tools/idroid.py's bridge operations so no path of the Android host is exposed.
+
+AFC_MAGIC = b"CFA6LPAA"
+AFC_HEADER = 40
+AFC_OP_STATUS = 1
+AFC_OP_DATA = 2
+AFC_OP_READ_DIR = 3
+AFC_OP_READ_FILE = 4
+AFC_OP_WRITE_FILE = 5
+AFC_OP_TRUNCATE = 7
+AFC_OP_REMOVE_PATH = 8
+AFC_OP_MAKE_DIR = 9
+AFC_OP_GET_FILE_INFO = 10
+AFC_OP_GET_DEVINFO = 11
+AFC_OP_FILE_OPEN = 13
+AFC_OP_FILE_OPEN_RES = 14
+AFC_OP_FILE_READ = 15
+AFC_OP_FILE_WRITE = 16
+AFC_OP_FILE_SEEK = 17
+AFC_OP_FILE_TELL = 18
+AFC_OP_FILE_TELL_RES = 19
+AFC_OP_FILE_CLOSE = 20
+AFC_OP_FILE_SET_SIZE = 21
+AFC_OP_GET_CON_INFO = 22
+AFC_OP_SET_CON_OPTIONS = 23
+AFC_OP_RENAME_PATH = 24
+AFC_OP_SET_FS_BS = 25
+AFC_OP_SET_SOCKET_BS = 26
+AFC_OP_FILE_LOCK = 27
+AFC_OP_MAKE_LINK = 28
+AFC_OP_REMOVE_PATH_AND_CONTENTS = 34
+
+AFC_E_SUCCESS = 0
+AFC_E_OP_HEADER_INVALID = 2
+AFC_E_READ_ERROR = 4
+AFC_E_WRITE_ERROR = 5
+AFC_E_INVALID_ARG = 7
+AFC_E_OBJECT_NOT_FOUND = 8
+AFC_E_OBJECT_IS_DIR = 9
+AFC_E_PERM_DENIED = 10
+AFC_E_OP_NOT_SUPPORTED = 15
+AFC_E_OBJECT_EXISTS = 16
+AFC_E_IO_ERROR = 20
+
+AFC_MEDIA_ROOT = "/private/var/mobile/Media"
+
+
+def _bridge():
+    return _import_bridge()
+
+
+def _bridge_call(obj):
+    bridge = _bridge()
+    return bridge.call(obj)
+
+
+def _bridge_pull(path):
+    bridge = _bridge()
+    with bridge.connect() as sock:
+        sock.settimeout(600)
+        bridge.send_json(sock, {"op": "pull", "path": path})
+        res = bridge.read_json(sock)
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error", "pull failed"))
+        size = int(res["size"])
+        out = bytearray()
+        while len(out) < size:
+            chunk = sock.recv(min(1 << 16, size - len(out)))
+            if not chunk:
+                raise RuntimeError("bridge closed while pulling")
+            out += chunk
+        return bytes(out)
+
+
+def _bridge_push(path, data):
+    bridge = _bridge()
+    with bridge.connect() as sock:
+        sock.settimeout(600)
+        bridge.send_json(sock, {"op": "push", "path": path, "name": os.path.basename(path),
+                                "size": len(data)})
+        sock.sendall(data)
+        res = bridge.read_json(sock)
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error", "push failed"))
+        return int(res.get("bytes", len(data)))
+
+
+def _afc_path(value):
+    """The bridge path for an AFC path; rejects parent references."""
+    if not isinstance(value, str):
+        return None
+    parts = [p for p in value.replace("\\", "/").split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        return None
+    return AFC_MEDIA_ROOT + ("/" + "/".join(parts) if parts else "")
+
+
+class AfcConnection:
+    def __init__(self, request, server):
+        self.sock = request
+        self.server = server
+        self.handles = {}
+        self.next_handle = 1
+
+    @staticmethod
+    def recv_exact(sock, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                return None
+            buf += chunk
+        return bytes(buf)
+
+    def send_packet(self, op, data=b"", packet_num=0):
+        header = AFC_MAGIC + struct.pack("<QQQQ", AFC_HEADER + len(data), AFC_HEADER + len(data),
+                                         packet_num, op)
+        self.sock.sendall(header + data)
+
+    def status(self, code, packet_num=0):
+        self.send_packet(AFC_OP_STATUS, struct.pack("<Q", code), packet_num)
+
+    def data(self, payload, packet_num=0):
+        self.send_packet(AFC_OP_DATA, payload, packet_num)
+
+    def ok(self, packet_num=0):
+        self.status(AFC_E_SUCCESS, packet_num)
+
+    def loop(self):
+        while True:
+            header = self.recv_exact(self.sock, AFC_HEADER)
+            if header is None:
+                return
+            if header[:8] != AFC_MAGIC:
+                return
+            entire, this_len, packet_num, op = struct.unpack("<QQQQ", header[8:])
+            if entire < AFC_HEADER or this_len < AFC_HEADER or this_len > entire or entire > (256 << 20):
+                return
+            body = self.recv_exact(self.sock, entire - AFC_HEADER) or b""
+            data_len = this_len - AFC_HEADER
+            if data_len > len(body):
+                return
+            cmd_data = body[:data_len]
+            payload = body[data_len:]
+            try:
+                self.dispatch(op, packet_num, cmd_data, payload)
+            except Exception:
+                self.status(AFC_E_IO_ERROR, packet_num)
+
+    def dispatch(self, op, pkt, data, payload):
+        if op == AFC_OP_GET_DEVINFO:
+            values = self.server.values
+            pairs = [
+                "Model", values.get("ProductType", "iPhone"),
+                "FSTotalBytes", "68719476736",
+                "FSFreeBytes", "34359738368",
+                "FSBlockSize", "4096",
+                "DeviceClass", values.get("DeviceClass", "iPhone"),
+            ]
+            self.data(("\0".join(pairs) + "\0").encode(), pkt)
+            return
+        if op == AFC_OP_GET_CON_INFO:
+            pairs = ["Version", "3", "DeviceID", "1", "FamilyID", "0"]
+            self.data(("\0".join(pairs) + "\0").encode(), pkt)
+            return
+        if op in (AFC_OP_SET_CON_OPTIONS, AFC_OP_SET_FS_BS, AFC_OP_SET_SOCKET_BS,
+                  AFC_OP_FILE_LOCK, AFC_OP_FILE_SET_SIZE):
+            if op == AFC_OP_FILE_SET_SIZE and len(data) >= 16:
+                handle, size = struct.unpack("<QQ", data[:16])
+                item = self.handles.get(handle)
+                if item is not None:
+                    want = int(size)
+                    if want < len(item["data"]):
+                        item["data"] = item["data"][:want]
+                    elif want > len(item["data"]):
+                        item["data"] += b"\0" * (want - len(item["data"]))
+                    item["dirty"] = True
+            self.ok(pkt)
+            return
+        if op == AFC_OP_READ_DIR:
+            path = data.split(b"\0", 1)[0].decode("utf-8", "replace")
+            bpath = _afc_path(path)
+            if bpath is None:
+                self.status(AFC_E_PERM_DENIED, pkt)
+                return
+            try:
+                res = _bridge_call({"op": "ls", "path": bpath})
+            except Exception:
+                self.status(AFC_E_OBJECT_NOT_FOUND, pkt)
+                return
+            names = [e.get("name", "") for e in res.get("entries", []) if e.get("name")]
+            self.data(("\0".join(names) + ("\0" if names else "")).encode("utf-8"), pkt)
+            return
+        if op == AFC_OP_GET_FILE_INFO:
+            path = data.split(b"\0", 1)[0].decode("utf-8", "replace")
+            bpath = _afc_path(path)
+            if bpath is None:
+                self.status(AFC_E_PERM_DENIED, pkt)
+                return
+            try:
+                res = _bridge_call({"op": "stat", "path": bpath})
+            except Exception:
+                self.status(AFC_E_OBJECT_NOT_FOUND, pkt)
+                return
+            if not res.get("exists"):
+                self.status(AFC_E_OBJECT_NOT_FOUND, pkt)
+                return
+            is_dir = bool(res.get("dir"))
+            mtime = int(res.get("mtime", 0)) // 1000
+            pairs = [
+                "st_size", "0" if is_dir else str(int(res.get("size", 0))),
+                "st_ifmt", "S_IFDIR" if is_dir else "S_IFREG",
+                "st_mtime", str(mtime),
+                "st_birthtime", str(mtime),
+                "st_nlink", "2" if is_dir else "1",
+            ]
+            self.data(("\0".join(pairs) + "\0").encode(), pkt)
+            return
+        if op == AFC_OP_MAKE_DIR:
+            path = data.split(b"\0", 1)[0].decode("utf-8", "replace")
+            bpath = _afc_path(path)
+            if bpath is None:
+                self.status(AFC_E_PERM_DENIED, pkt)
+                return
+            try:
+                _bridge_call({"op": "mkdir", "path": bpath})
+                self.ok(pkt)
+            except Exception:
+                self.status(AFC_E_OBJECT_EXISTS, pkt)
+            return
+        if op == AFC_OP_REMOVE_PATH:
+            path = data.split(b"\0", 1)[0].decode("utf-8", "replace")
+            bpath = _afc_path(path)
+            if bpath is None or bpath == AFC_MEDIA_ROOT:
+                self.status(AFC_E_PERM_DENIED, pkt)
+                return
+            try:
+                _bridge_call({"op": "rm", "path": bpath, "recursive": False})
+                self.ok(pkt)
+            except Exception:
+                self.status(AFC_E_OBJECT_NOT_FOUND, pkt)
+            return
+        if op == AFC_OP_REMOVE_PATH_AND_CONTENTS:
+            path = data.split(b"\0", 1)[0].decode("utf-8", "replace")
+            bpath = _afc_path(path)
+            if bpath is None or bpath == AFC_MEDIA_ROOT:
+                self.status(AFC_E_PERM_DENIED, pkt)
+                return
+            try:
+                _bridge_call({"op": "rm", "path": bpath, "recursive": True})
+                self.ok(pkt)
+            except Exception:
+                self.status(AFC_E_OBJECT_NOT_FOUND, pkt)
+            return
+        if op == AFC_OP_RENAME_PATH:
+            parts = data.split(b"\0")
+            if len(parts) < 2:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            src = _afc_path(parts[0].decode("utf-8", "replace"))
+            dst = _afc_path(parts[1].decode("utf-8", "replace"))
+            if not src or not dst:
+                self.status(AFC_E_PERM_DENIED, pkt)
+                return
+            try:
+                st = _bridge_call({"op": "stat", "path": src})
+                if not st.get("exists") or st.get("dir"):
+                    self.status(AFC_E_OP_NOT_SUPPORTED, pkt)
+                    return
+                blob = _bridge_pull(src)
+                _bridge_push(dst, blob)
+                _bridge_call({"op": "rm", "path": src, "recursive": False})
+                self.ok(pkt)
+            except Exception:
+                self.status(AFC_E_IO_ERROR, pkt)
+            return
+        if op == AFC_OP_FILE_OPEN:
+            if len(data) < 9:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            mode = struct.unpack("<Q", data[:8])[0]
+            path = data[8:].split(b"\0", 1)[0].decode("utf-8", "replace")
+            bpath = _afc_path(path)
+            if bpath is None:
+                self.status(AFC_E_PERM_DENIED, pkt)
+                return
+            try:
+                st = _bridge_call({"op": "stat", "path": bpath})
+            except Exception:
+                self.status(AFC_E_OBJECT_NOT_FOUND, pkt)
+                return
+            if st.get("dir"):
+                self.status(AFC_E_OBJECT_IS_DIR, pkt)
+                return
+            write_mode = mode not in (1, 0)  # AFC_FOPEN_RDONLY = 1
+            try:
+                blob = _bridge_pull(bpath) if st.get("exists") else b""
+            except Exception:
+                blob = b""
+            handle = self.next_handle
+            self.next_handle += 1
+            self.handles[handle] = {"path": bpath, "data": bytearray(blob), "offset": 0,
+                                    "write": write_mode, "dirty": not st.get("exists") and write_mode}
+            self.send_packet(AFC_OP_FILE_OPEN_RES, struct.pack("<Q", handle), pkt)
+            return
+        if op == AFC_OP_FILE_READ:
+            if len(data) < 16:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            handle, length = struct.unpack("<QQ", data[:16])
+            item = self.handles.get(handle)
+            if item is None:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            start = item["offset"]
+            chunk = bytes(item["data"][start:start + length])
+            item["offset"] = start + len(chunk)
+            self.data(chunk, pkt)
+            return
+        if op == AFC_OP_FILE_WRITE:
+            if len(data) < 8:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            handle = struct.unpack("<Q", data[:8])[0]
+            item = self.handles.get(handle)
+            if item is None:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            start = item["offset"]
+            if start > len(item["data"]):
+                item["data"] += b"\0" * (start - len(item["data"]))
+            item["data"][start:start + len(payload)] = payload
+            item["offset"] = start + len(payload)
+            item["dirty"] = True
+            self.ok(pkt)
+            return
+        if op == AFC_OP_FILE_SEEK:
+            if len(data) < 24:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            handle, offset, whence = struct.unpack("<QQQ", data[:24])
+            item = self.handles.get(handle)
+            if item is None:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            base = 0 if whence == 0 else (len(item["data"]) if whence == 2 else item["offset"])
+            item["offset"] = max(0, min(len(item["data"]), base + offset))
+            self.ok(pkt)
+            return
+        if op == AFC_OP_FILE_TELL:
+            if len(data) < 8:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            handle = struct.unpack("<Q", data[:8])[0]
+            item = self.handles.get(handle)
+            if item is None:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            self.send_packet(AFC_OP_FILE_TELL_RES, struct.pack("<Q", item["offset"]), pkt)
+            return
+        if op == AFC_OP_FILE_CLOSE:
+            if len(data) < 8:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            handle = struct.unpack("<Q", data[:8])[0]
+            item = self.handles.pop(handle, None)
+            if item is None:
+                self.status(AFC_E_INVALID_ARG, pkt)
+                return
+            try:
+                if item.get("dirty"):
+                    _bridge_push(item["path"], bytes(item["data"]))
+                self.ok(pkt)
+            except Exception:
+                self.status(AFC_E_WRITE_ERROR, pkt)
+            return
+        if op in (AFC_OP_READ_FILE, AFC_OP_WRITE_FILE, AFC_OP_TRUNCATE, AFC_OP_MAKE_LINK):
+            self.status(AFC_E_OP_NOT_SUPPORTED, pkt)
+            return
+        self.status(AFC_E_OP_NOT_SUPPORTED, pkt)
+
+
+def serve_afc(request, server):
+    AfcConnection(request, server).loop()
+
 class ServiceHandler(socketserver.BaseRequestHandler):
     def handle(self):
         # Unknown services: accept and wait briefly for input, then close. The notification
-        # proxy keeps its connection open and acknowledges plist commands.
+        # proxy keeps its connection open and acknowledges plist commands; AFC serves files.
         request = self.request
         server = self.server
         try:
-            request.settimeout(10)
+            request.settimeout(None if server.identifier == "com.apple.afc" else 10)
+            if server.identifier == "com.apple.afc":
+                serve_afc(request, server)
+                return
             if server.identifier == "com.apple.mobile.notification_proxy":
                 while True:
                     header = recv_exact(request, 4)
