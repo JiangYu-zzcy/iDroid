@@ -614,6 +614,36 @@ bool is_webkit_helper(std::string_view gp) {
          gp.find("com.apple.WebKit.GPU") != std::string_view::npos;
 }
 
+}  // namespace
+
+bool is_early_shed_appex(const char* path) {
+  if (!path || !*path) return false;
+  const std::string_view gp(path);
+  const size_t appex = gp.find(".appex/");
+  if (appex == std::string_view::npos || is_webkit_helper(gp)) return false;
+  const size_t slash = gp.rfind('/', appex);
+  const std::string_view bundle =
+      (slash == std::string_view::npos) ? gp.substr(0, appex) : gp.substr(slash + 1, appex - slash - 1);
+  return bundle.find("Widget") != std::string_view::npos ||
+         bundle.find("Poster") != std::string_view::npos ||
+         bundle.find("Wallpaper") != std::string_view::npos ||
+         bundle.find("Complication") != std::string_view::npos;
+}
+
+bool should_shed_tier0(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
+                       int tier0_appex_count) {
+  if (total_kb <= 0) return false;
+  long pct = avail_kb * 100 / total_kb;
+  if (pct < 12) return true;
+  if (pct >= 35 || tier0_appex_count <= 16) return false;
+  long swap_used_kb = (swap_total_kb > swap_free_kb && swap_free_kb >= 0)
+                          ? (swap_total_kb - swap_free_kb)
+                          : 0;
+  return (swap_used_kb * 100 / total_kb) >= 25 || tier0_appex_count > 32;
+}
+
+namespace {
+
 void shed_under_pressure() {
   static std::atomic<int64_t> last_ns{0};
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -626,12 +656,15 @@ void shed_under_pressure() {
   if (now - last < 1000000000LL) return;
   if (!last_ns.compare_exchange_strong(last, now)) return;
 
-  long total_kb = 0, avail_kb = 0;
-  if (FILE* f = fopen("/proc/meminfo", "r")) {
+  long total_kb = 0, avail_kb = 0, swap_total_kb = 0, swap_free_kb = 0;
+  int seen = 0;
+  if (FILE* f = fopen("/proc/meminfo", "re")) {
     char line[128];
-    while (fgets(line, sizeof line, f)) {
-      if (sscanf(line, "MemTotal: %ld", &total_kb) == 1) continue;
-      if (sscanf(line, "MemAvailable: %ld", &avail_kb) == 1) break;
+    while (seen < 4 && fgets(line, sizeof line, f)) {
+      if (sscanf(line, "MemTotal: %ld", &total_kb) == 1) { ++seen; continue; }
+      if (sscanf(line, "MemAvailable: %ld", &avail_kb) == 1) { ++seen; continue; }
+      if (sscanf(line, "SwapTotal: %ld", &swap_total_kb) == 1) { ++seen; continue; }
+      if (sscanf(line, "SwapFree: %ld", &swap_free_kb) == 1) { ++seen; continue; }
     }
     fclose(f);
   }
@@ -639,8 +672,26 @@ void shed_under_pressure() {
   long pct = avail_kb * 100 / total_kb;
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
-  g->mem_level = static_cast<int32_t>(pct);
-  if (pct >= 12) return;
+
+  // On Android hosts with large ZRAM (8-16 GB), kswapd compresses anonymous guest pages into
+  // swap so MemAvailable stays near 18-25% even while dozens of idle widget/poster .appex
+  // extensions accumulate gigabytes of VmSwap and thrash CPU. Count live restartable
+  // widget/poster/wallpaper .appex processes when pct < 35 so early shedding and
+  // vm.memory_pressure engage before LMK/kswapd saturation, while keeping interactive
+  // extensions (e.g. Share.appex, Folder.appex) untouched until pct < 12 and WebKit/daemons
+  // strictly gated on severe (pct < 6).
+  const bool low_mem = pct < 12;
+  int early_appex = 0;
+  if (!low_mem && pct < 35) {
+    shm::Hold h(g->lock);
+    for (const auto& p : g->procs) {
+      if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
+      if (is_early_shed_appex(p.path)) ++early_appex;
+    }
+  }
+  const bool shed_tier0 = should_shed_tier0(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
+  g->mem_level = static_cast<int32_t>(shed_tier0 && pct >= 20 ? 20 : pct);
+  if (!shed_tier0) return;
   const bool severe = pct < 6;
 
   struct Victim {
@@ -661,8 +712,10 @@ void shed_under_pressure() {
         if (is_webkit_helper(gp)) {
           if (!severe) continue;
           tier = 1;  // active WebKit helper: only shed under severe memory pressure
-        } else {
+        } else if (low_mem || is_early_shed_appex(p.path)) {
           tier = 0;  // on-demand extension: shed first, restarted when asked again
+        } else {
+          continue;  // interactive extension (e.g. Share.appex, Folder.appex): spare above 12%
         }
       } else if (severe && !is_protected_daemon(p.path) &&
                gp.find(".app/") == std::string_view::npos &&

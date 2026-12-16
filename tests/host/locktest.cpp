@@ -302,6 +302,57 @@ int main() {
       failures++;
     }
   }
+  // ZRAM-aware early-shed .appex eligibility (interactive extensions spared above 12%):
+  if (!proc::is_early_shed_appex("/Applications/Weather.app/PlugIns/WeatherWidget.appex/WeatherWidget") ||
+      !proc::is_early_shed_appex("/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex/CollectionsPoster") ||
+      !proc::is_early_shed_appex("/System/Library/PrivateFrameworks/Wallpaper.framework/PlugIns/WallpaperExtension.appex/WallpaperExtension") ||
+      !proc::is_early_shed_appex("/Applications/Clock.app/PlugIns/ClockComplication.appex/ClockComplication")) {
+    printf("is_early_shed_appex(widget/poster/wallpaper/complication): FAILED (expected true)\n");
+    failures++;
+  }
+  if (proc::is_early_shed_appex(nullptr) ||
+      proc::is_early_shed_appex("") ||
+      proc::is_early_shed_appex("/Applications/iDroidAssistant.app/PlugIns/Share.appex/Share") ||
+      proc::is_early_shed_appex("/Applications/iDroidAssistant.app/PlugIns/Folder.appex/Folder") ||
+      proc::is_early_shed_appex("/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.appex/com.apple.WebKit.WebContent") ||
+      proc::is_early_shed_appex("/Applications/MobileSafari.app/MobileSafari")) {
+    printf("is_early_shed_appex(interactive/webkit/app): FAILED (expected false)\n");
+    failures++;
+  }
+  // ZRAM-aware tier-0 .appex shedding policy:
+  if (proc::should_shed_tier0(0, 0, 0, 0, 100)) {
+    printf("should_shed_tier0(total_kb=0): FAILED (expected false)\n");
+    failures++;
+  }
+  if (!proc::should_shed_tier0(16000000, 1600000, 0, 0, 0)) {
+    printf("should_shed_tier0(pct=10%%): FAILED (expected true)\n");
+    failures++;
+  }
+  // Paired swap-threshold boundary test (independent of the >32 count trigger):
+  if (proc::should_shed_tier0(16000000, 3520000, 16000000, 12000001, 17)) {
+    printf("should_shed_tier0(swap_used=3999999 < 25%% + 17 appex at 22%% avail): FAILED (expected false)\n");
+    failures++;
+  }
+  if (!proc::should_shed_tier0(16000000, 3520000, 16000000, 12000000, 17)) {
+    printf("should_shed_tier0(swap_used=4000000 == 25%% + 17 appex at 22%% avail): FAILED (expected true)\n");
+    failures++;
+  }
+  if (proc::should_shed_tier0(15447572, 3423420, 16777212, 4600000, 16)) {
+    printf("should_shed_tier0(ZRAM 78%% but <=16 appex): FAILED (expected false)\n");
+    failures++;
+  }
+  if (!proc::should_shed_tier0(16000000, 3520000, 0, 0, 33)) {
+    printf("should_shed_tier0(no swap + 33 appex at 22%% avail): FAILED (expected true)\n");
+    failures++;
+  }
+  if (proc::should_shed_tier0(16000000, 3520000, 0, 0, 32)) {
+    printf("should_shed_tier0(no swap + 32 appex at 22%% avail): FAILED (expected false)\n");
+    failures++;
+  }
+  if (proc::should_shed_tier0(16000000, 5600000, 16000000, 8000000, 48)) {
+    printf("should_shed_tier0(35%% avail): FAILED (expected false)\n");
+    failures++;
+  }
 
   // 7. shm::quiesce_others() drains active sibling shm::Lock holders (including nested
   //    locks and arena allocations) before _exit(), without stalling on a sibling blocked
