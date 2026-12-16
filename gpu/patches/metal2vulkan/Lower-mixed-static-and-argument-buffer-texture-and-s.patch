@@ -1,0 +1,1670 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZhuanZhuCiYuan <zhuanzhuciyuan@aliyun.com>
+Date: Wed, 16 Dec 2026 09:44:58 +0800
+Subject: [PATCH] Lower mixed static and argument-buffer texture and sampler
+ handles
+
+A select or phi of a static texture or sampler candidate with an
+argument-buffer handle (the StyleEngine::Apply StaticAndHeap case, and
+gmm_textures with has_scene true) reached the StaticAndHeap refusal.
+Add Domain::Mixed carrying the static candidates beside the heap flag,
+encode mixed handles as DemoteTy::MixedHandle (a uvec2 whose bit-31 tag
+word distinguishes static candidate indices from heap handles), convert
+select, copy and phi operands into that form, and lower a mixed handle's
+uses through TextureStrategy::Mixed, which branches on the tag and emits
+the static-candidate operation or the heap one with the handle operand
+overridden. HeapGroups follows mixed texture handles and ignores their
+static operands, and mixed sampler operations wrap the existing static
+and heap sampling paths. Update the gmm_textures has_scene true tests to
+expect a valid compilation, and bump SEMANTICS_VERSION 2474 -> 2475 and
+RUNTIME_VERSION 2625 -> 2626.
+
+Not run on device. Local cargo check of the metal2vulkan library passes;
+the test harness was not run (local toolchain/linker limits).
+
+Signed-off-by: ZhuanZhuCiYuan <zhuanzhuciyuan@aliyun.com>
+---
+ crates/metal2vulkan/src/cache/mod.rs          |   4 +-
+ .../metal2vulkan/src/lower/access/handle.rs   | 196 ++++++++++++++++--
+ crates/metal2vulkan/src/lower/access/mod.rs   |  15 ++
+ .../metal2vulkan/src/lower/access/pointer.rs  |  28 ++-
+ .../src/lower/access/root_sets.rs             |  36 +++-
+ .../metal2vulkan/src/lower/arith/aggregate.rs |  23 +-
+ crates/metal2vulkan/src/lower/arith/legal.rs  |  18 +-
+ crates/metal2vulkan/src/lower/emit.rs         |  31 ++-
+ .../metal2vulkan/src/lower/sampler/select.rs  |  48 ++++-
+ crates/metal2vulkan/src/lower/select.rs       |  45 +++-
+ crates/metal2vulkan/src/lower/texture/emit.rs |  42 +++-
+ crates/metal2vulkan/src/lower/texture/mod.rs  |  94 +++++++--
+ crates/metal2vulkan/src/memory/alloca.rs      |   5 +-
+ crates/metal2vulkan/src/memory/handles.rs     |  85 +++++++-
+ crates/metal2vulkan/src/spirv/ids.rs          |   2 +
+ .../tests/engine_argument_buffer_causes.rs    |  38 ++--
+ .../src/tests/engine_gated_members_merged.rs  |  56 ++---
+ 17 files changed, 623 insertions(+), 143 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index aa3290138de5468ed97b24348f13c194f1d549ac..69d9046f91e715df7629d7f031fa5ae145f4027d 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2474;
++pub const SEMANTICS_VERSION: u32 = 2475;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 630;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2625;
++pub const RUNTIME_VERSION: u32 = 2626;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
+diff --git a/crates/metal2vulkan/src/lower/access/handle.rs b/crates/metal2vulkan/src/lower/access/handle.rs
+index 18891f25f8273b33709f184262b7207e60f6c1c9..688e62c49a9fe62ba243e4ffc2aeace4b9769b60 100644
+--- a/crates/metal2vulkan/src/lower/access/handle.rs
++++ b/crates/metal2vulkan/src/lower/access/handle.rs
+@@ -75,13 +75,13 @@ use std::borrow::Cow;
+ use std::collections::BTreeMap;
+ 
+ use crate::air::ir::{AddrSpace, CastOp, Inst, InstId, InstKind, Type, Value, ValueId};
+-use crate::budget::{tree_bytes, Meter};
++use crate::budget::{Meter, tree_bytes};
+ use crate::error::{AccessCause, ArgumentBufferCause, Error, Feature, LowerFamily, Unsupported};
+ use crate::lower::arith::{Form, Held};
+ use crate::lower::emit::EmitCx;
+ use crate::lower::select::SelectCx;
+-use crate::memory::handles::{self, Candidate, Domain, DomainKind, NULL_HANDLE};
+-use crate::memory::leaf::{k32, Leaf, Path};
++use crate::memory::handles::{self, Candidate, Domain, DomainKind, HandleForm, NULL_HANDLE};
++use crate::memory::leaf::{Leaf, Path, k32};
+ use crate::memory::provenance::{HandleClass, OffsetRange, Repr};
+ use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
+ use crate::spirv::error::BResult;
+@@ -90,7 +90,7 @@ use crate::spirv::ir::BinOp;
+ 
+ use super::dynamic::WideAccess;
+ use super::emit::index_u32;
+-use super::{is_ptr_ty, operand, refuse, Access, AccessPlan, BufferReach, GepTerms};
++use super::{Access, AccessPlan, BufferReach, GepTerms, is_ptr_ty, operand, refuse};
+ 
+ /// The binding of `v` when it is a texture or sampler parameter (or a table of them) a function
+ /// constant removed that the body still reads (`Entry::absent_handles`).
+@@ -153,6 +153,72 @@ fn id_type(mb: &mut ModuleBuilder) -> BResult<crate::spirv::ids::TypeId> {
+     mb.ty(SType::Vector { elem: u, len: 2 })
+ }
+ 
++/// Bit 31 of a mixed handle's tag word (`uvec2`): set for a static candidate, clear for a
++/// heap handle. Heap forms never set it: a texture's tag word is 0, and a sampler word's fields
++/// stay below bit 30 (`crate::metal::sampler::SamplerWord::FIELDS`).
++pub(crate) const MIXED_STATIC_TAG: u32 = 1 << 31;
++
++/// The mixed handle of static candidate index `handle`.
++pub(crate) fn mixed_static_handle(fb: &mut FunctionBuilder<'_>, handle: u32) -> BResult<SValue> {
++    let low = k32(fb, handle)?;
++    let high = k32(fb, MIXED_STATIC_TAG)?;
++    let ty = id_type(fb.module())?;
++    fb.composite_construct(ty, &[low, high])
++}
++
++/// `x` (emitted in `form`) as a mixed handle of `class`.
++pub(crate) fn mixed_from_form(
++    cx: &mut EmitCx<'_>,
++    fb: &mut FunctionBuilder<'_>,
++    class: HandleClass,
++    form: HandleForm,
++    x: SValue,
++) -> BResult<SValue> {
++    match form {
++        HandleForm::Static => {
++            let high = k32(fb, MIXED_STATIC_TAG)?;
++            let ty = id_type(fb.module())?;
++            fb.composite_construct(ty, &[x, high])
++        }
++        HandleForm::Heap => match class {
++            HandleClass::Texture => {
++                let zero = k32(fb, 0)?;
++                let ty = id_type(fb.module())?;
++                fb.composite_construct(ty, &[x, zero])
++            }
++            HandleClass::Sampler => {
++                let low = fb.composite_extract(x, &[0])?;
++                let high = fb.composite_extract(x, &[1])?;
++                let mask = k32(fb, !MIXED_STATIC_TAG)?;
++                let high = fb.binary(BinOp::BitwiseAnd, high, mask)?;
++                let ty = id_type(fb.module())?;
++                fb.composite_construct(ty, &[low, high])
++            }
++            _ => Err(cx.fail("a mixed handle of no texture or sampler class")),
++        },
++        HandleForm::Mixed => Ok(x),
++    }
++}
++
++/// The heap operand of a mixed handle branch: the texture handle itself (`low`), or the
++/// sampler's identity `uvec2` (`low`, `high`).
++pub(crate) fn mixed_heap_operand(
++    cx: &mut EmitCx<'_>,
++    fb: &mut FunctionBuilder<'_>,
++    class: HandleClass,
++    low: SValue,
++    high: SValue,
++) -> BResult<SValue> {
++    match class {
++        HandleClass::Texture => Ok(low),
++        HandleClass::Sampler => {
++            let ty = id_type(fb.module())?;
++            fb.composite_construct(ty, &[low, high])
++        }
++        _ => Err(cx.fail("a mixed heap handle of no texture or sampler class")),
++    }
++}
++
+ /// The representation of an argument buffer's sampler handle: its resource ID, a `uvec2`
+ /// ([`emit_identity_sampler`]).
+ const IDENTITY_SAMPLER_ID: DemoteTy = DemoteTy::Vector {
+@@ -193,6 +259,21 @@ pub enum Element {
+     },
+ }
+ 
++/// The operands' forms of a mixed handle `select`.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct MixedSelect {
++    pub class: HandleClass,
++    pub t: HandleForm,
++    pub f: HandleForm,
++}
++
++/// The operand's form of a mixed handle copy.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct MixedCopy {
++    pub class: HandleClass,
++    pub form: HandleForm,
++}
++
+ /// The handle strategies.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub enum HandleStrategy {
+@@ -203,12 +284,18 @@ pub enum HandleStrategy {
+         terms: GepTerms,
+     },
+     /// A copy of a handle or handle-array offset (`bitcast`, `addrspacecast`, `freeze`).
+-    Copy { of: HandleOperand },
++    Copy {
++        of: HandleOperand,
++        /// The operand's form when the result is a mixed handle.
++        mixed: Option<MixedCopy>,
++    },
+     /// `select c, t, f` of two handles or two offsets into one handle array.
+     Select {
+         c: ValueId,
+         t: HandleOperand,
+         f: HandleOperand,
++        /// The operands' forms when the result is a mixed handle.
++        mixed: Option<MixedSelect>,
+     },
+     /// A load of an element of a handle array.
+     Load(Element),
+@@ -364,6 +451,13 @@ pub(crate) fn domain_kind(
+     v: Value,
+     class: HandleClass,
+ ) -> Result<DomainKind, Error> {
++    if let Some(form) = cx.handle_view(v) {
++        return Ok(match form {
++            HandleForm::Static => DomainKind::Static(None),
++            HandleForm::Heap => DomainKind::Heap,
++            HandleForm::Mixed => DomainKind::Mixed,
++        });
++    }
+     if let Some(r) = handles::value_candidates(cx.entry, &cx.memory.abi, v, class) {
+         return r.map(|c| Domain::Static(c).kind());
+     }
+@@ -381,6 +475,45 @@ pub(crate) fn domain_kind(
+     }
+ }
+ 
++/// The representation form of handle operand `v` of `class`.
++fn operand_form(cx: &SelectCx<'_>, v: Value, class: HandleClass) -> Result<HandleForm, Error> {
++    Ok(domain_kind(cx, v, class)?.form())
++}
++
++/// The mixed select forms when `here` is a mixed handle of `class`.
++fn mixed_select_info(
++    cx: &SelectCx<'_>,
++    here: Value,
++    class: HandleClass,
++    t: Value,
++    f: Value,
++) -> Result<Option<MixedSelect>, Error> {
++    if domain_kind(cx, here, class)? != DomainKind::Mixed {
++        return Ok(None);
++    }
++    Ok(Some(MixedSelect {
++        class,
++        t: operand_form(cx, t, class)?,
++        f: operand_form(cx, f, class)?,
++    }))
++}
++
++/// The mixed copy form when `here` is a mixed handle of `class`.
++fn mixed_copy_info(
++    cx: &SelectCx<'_>,
++    here: Value,
++    class: HandleClass,
++    v: Value,
++) -> Result<Option<MixedCopy>, Error> {
++    if domain_kind(cx, here, class)? != DomainKind::Mixed {
++        return Ok(None);
++    }
++    Ok(Some(MixedCopy {
++        class,
++        form: operand_form(cx, v, class)?,
++    }))
++}
++
+ /// The static candidates of handle value `v` of class `class` (texture or sampler only): a walk
+ /// of its roots, metered (`handles::candidates`).
+ fn static_candidates(
+@@ -428,7 +561,10 @@ pub fn lowered_pointer(cx: &SelectCx<'_>, v: Value) -> Result<Option<DemoteTy>,
+     let Some(class) = handle_class(cx, v) else {
+         return Ok(None);
+     };
+-    handle_domain(cx, v, class)?;
++    let kind = handle_domain(cx, v, class)?;
++    if kind == DomainKind::Mixed {
++        return Ok(Some(DemoteTy::MixedHandle));
++    }
+     // A phi's incoming constant is a handle only with exactly one candidate of the phi's class
+     // ([`plan_phi_constants`]).
+     let planned = matches!(v, Value::Inst(p) if cx.families.access.constant_phis.contains(&p));
+@@ -857,6 +993,7 @@ pub fn phi_constant(
+     };
+     match ty {
+         Some(DemoteTy::HandleIndex) => Ok(Some(k32(fb, handle)?)),
++        Some(DemoteTy::MixedHandle) => Ok(Some(mixed_static_handle(fb, handle)?)),
+         Some(t) if t == IDENTITY_SAMPLER_ID && null => {
+             Ok(Some(HandleOperand::NullId.emit(cx, fb)?))
+         }
+@@ -933,10 +1070,12 @@ pub fn select(
+                 c,
+                 t: word_operand(cx, *t)?,
+                 f: word_operand(cx, *f)?,
++                mixed: None,
+             }
+         }
+         InstKind::Freeze(v) if joined.is_some() => HandleStrategy::Copy {
+             of: word_operand(cx, *v)?,
++            mixed: None,
+         },
+         InstKind::Cast {
+             op: CastOp::PtrToInt,
+@@ -945,6 +1084,7 @@ pub fn select(
+             let class = joined.ok_or_else(|| refuse(AccessCause::HandleUse))?;
+             HandleStrategy::Copy {
+                 of: handle_operand(cx, *v, class)?,
++                mixed: None,
+             }
+         }
+         InstKind::Gep {
+@@ -974,14 +1114,22 @@ pub fn select(
+                 }
+                 _ => return Err(refuse(AccessCause::HandleUse)),
+             };
+-            HandleStrategy::Copy { of }
++            let mixed = match result {
++                Some(class) => mixed_copy_info(cx, here, class, *v)?,
++                None => None,
++            };
++            HandleStrategy::Copy { of, mixed }
+         }
+         InstKind::Select { c, t, f, .. } if result.is_some() || array.is_some() => {
+             let c = match c {
+                 Value::Const(_) => return Err(refuse(AccessCause::ConstantCondition)),
+                 c => operand(cx, *c)?,
+             };
+-            let (t, f) = match (result, array) {
++            let mixed = match result {
++                Some(class) => mixed_select_info(cx, here, class, *t, *f)?,
++                None => None,
++            };
++            let (t_op, f_op) = match (result, array) {
+                 // An argument buffer's sampler under the identity domains is its resource ID, so
+                 // its null operand is the nil ID.
+                 (Some(class), _) if identity_sampler(cx, here) => {
+@@ -1004,7 +1152,7 @@ pub fn select(
+                 ),
+                 _ => return Err(refuse(AccessCause::HandleUse)),
+             };
+-            HandleStrategy::Select { c, t, f }
++            HandleStrategy::Select { c, t: t_op, f: f_op, mixed }
+         }
+         InstKind::Load {
+             ptr,
+@@ -1049,6 +1197,7 @@ pub fn select(
+             v,
+         } if result.is_some() && is_word(&cx.families.access, *v) => HandleStrategy::Copy {
+             of: HandleOperand::Value(operand(cx, *v)?),
++            mixed: None,
+         },
+         InstKind::Load {
+             ptr,
+@@ -1212,11 +1361,24 @@ pub fn emit(
+             }
+             off
+         }
+-        HandleStrategy::Copy { of } => of.emit(cx, fb)?,
+-        HandleStrategy::Select { c, t, f } => {
++        HandleStrategy::Copy { of, mixed } => {
++            let x = of.emit(cx, fb)?;
++            match mixed {
++                Some(m) => mixed_from_form(cx, fb, m.class, m.form, x)?,
++                None => x,
++            }
++        }
++        HandleStrategy::Select { c, t, f, mixed } => {
+             let c = cx.operand(fb, *c)?;
+             let t = t.emit(cx, fb)?;
+             let f = f.emit(cx, fb)?;
++            let (t, f) = match mixed {
++                Some(m) => (
++                    mixed_from_form(cx, fb, m.class, m.t, t)?,
++                    mixed_from_form(cx, fb, m.class, m.f, f)?,
++                ),
++                None => (t, f),
++            };
+             fb.select(c, t, f)?
+         }
+         HandleStrategy::Load(Element::Handle(h)) => k32(fb, *h)?,
+@@ -1446,9 +1608,9 @@ pub fn heap_target(cx: &SelectCx<'_>, v: Value) -> Result<Option<ValueId>, Error
+     }
+     match domain_kind(cx, v, HandleClass::Texture) {
+         Ok(DomainKind::Heap) => Ok(Some(operand(cx, v)?)),
+-        // A static handle, or a refusal `texture_target` reports with the texture family's
+-        // feature.
+-        Ok(DomainKind::Static(_)) | Err(_) => Ok(None),
++        // A static handle, a mixed handle wrapped by its caller, or a refusal
++        // `texture_target` reports with the texture family's feature.
++        Ok(DomainKind::Static(_)) | Ok(DomainKind::Mixed) | Err(_) => Ok(None),
+     }
+ }
+ 
+@@ -1461,9 +1623,9 @@ pub fn heap_sampler_target(cx: &SelectCx<'_>, v: Value) -> Result<Option<ValueId
+     }
+     match domain_kind(cx, v, HandleClass::Sampler) {
+         Ok(DomainKind::Heap) => Ok(Some(operand(cx, v)?)),
+-        // A static handle, or a refusal `sampler_target` reports with the sampler family's
+-        // feature.
+-        Ok(DomainKind::Static(_)) | Err(_) => Ok(None),
++        // A static handle, a mixed handle wrapped by its caller, or a refusal
++        // `sampler_target` reports with the sampler family's feature.
++        Ok(DomainKind::Static(_)) | Ok(DomainKind::Mixed) | Err(_) => Ok(None),
+     }
+ }
+ 
+diff --git a/crates/metal2vulkan/src/lower/access/mod.rs b/crates/metal2vulkan/src/lower/access/mod.rs
+index 440757ce94e67a4b7f309b3e2892e16a4f9c1b7e..d9791a444166376dee766065f637a14d4ebea1af 100644
+--- a/crates/metal2vulkan/src/lower/access/mod.rs
++++ b/crates/metal2vulkan/src/lower/access/mod.rs
+@@ -682,6 +682,13 @@ pub fn spirv_type(mb: &mut ModuleBuilder, ty: &DemoteTy) -> BResult<Option<TypeI
+             width: 32,
+             signed: false,
+         })?)),
++        DemoteTy::MixedHandle => {
++            let u = mb.ty(SType::Int {
++                width: 32,
++                signed: false,
++            })?;
++            Ok(Some(mb.ty(SType::Vector { elem: u, len: 2 })?))
++        }
+         DemoteTy::FatPtr => {
+             let u = mb.ty(SType::Int {
+                 width: 32,
+@@ -773,6 +780,9 @@ pub struct AccessPlan {
+     /// members of the word webs that hold one class's handles (`memory::provenance::WordWebs`),
+     /// held as the handle index.
+     pub handle_words: BTreeMap<InstId, handle::HandleWord>,
++    /// The class and representation form of every lowered handle instruction, by value: static
++    /// candidates, a heap form, or mixed ([`crate::memory::handles::HandleForm`]).
++    pub handle_forms: BTreeMap<ValueId, crate::memory::handles::HandleInfo>,
+     /// The constant handles ([`handle`]): each `ptrtoint` constant a planned word web merges, and
+     /// each non-null pointer constant a handle phi takes in, with its handle index.
+     pub handle_constants: BTreeMap<crate::air::ir::ConstId, u32>,
+@@ -887,6 +897,11 @@ pub struct AccessPlan {
+ impl AccessPlan {
+     /// The form of the function's heap texture handles: flagged where they carry the
+     /// out-of-bounds alpha ([`heap_alpha`](Self::heap_alpha)).
++    /// The class and representation form of handle instruction `v`, when it is one.
++    pub fn handle_info(&self, v: ValueId) -> Option<crate::memory::handles::HandleInfo> {
++        self.handle_forms.get(&v).copied()
++    }
++
+     pub fn lookup(&self) -> crate::memory::handles::Lookup {
+         use crate::memory::handles::Lookup;
+         match self.heap_alpha {
+diff --git a/crates/metal2vulkan/src/lower/access/pointer.rs b/crates/metal2vulkan/src/lower/access/pointer.rs
+index e9622ce82ce49af7f6b0735e03de65b54e989bc0..41cf318a3f7bd9524efc084d75f6c79098530904 100644
+--- a/crates/metal2vulkan/src/lower/access/pointer.rs
++++ b/crates/metal2vulkan/src/lower/access/pointer.rs
+@@ -63,7 +63,8 @@ use crate::error::{AccessCause, Error, Feature, Unsupported};
+ use crate::lower::arith::{Form, Held};
+ use crate::lower::emit::{EmitCx, SlotMemo};
+ use crate::lower::select::SelectCx;
+-use crate::memory::leaf::{k32, Leaf, Path};
++use crate::memory::handles::HandleForm;
++use crate::memory::leaf::{Leaf, Path, k32};
+ use crate::memory::provenance::{HandleClass, OffsetRange, Repr};
+ use crate::memory::roots::k64;
+ use crate::pipeline::interface::Window;
+@@ -76,7 +77,7 @@ use crate::spirv::ir::{BinOp, ConstBits, Constant, ConvOp, Type as SType};
+ use super::dynamic::Source;
+ use super::emit::fat_part;
+ use super::local::{self, Home, LocalPtr};
+-use super::{blob, buffer_roots, dynamic, operand, psb, refuse, statics, AccessPlan};
++use super::{AccessPlan, blob, buffer_roots, dynamic, operand, psb, refuse, statics};
+ 
+ /// Bytes a `u32` offset tells apart.
+ const SPAN: i128 = 1 << 32;
+@@ -693,7 +694,28 @@ pub fn phi_incoming(
+             }
+         }
+     }
+-    cx.operand(fb, src)
++    let x = cx.operand(fb, src)?;
++    if phi_ty(cx, phi) == Some(DemoteTy::MixedHandle) {
++        let class = cx
++            .plan
++            .families
++            .access
++            .handle_info(phi)
++            .map(|i| i.class)
++            .ok_or_else(|| cx.fail("a mixed handle phi without its class"))?;
++        let form = match cx.plan.values.value(src) {
++            Some(Value::Inst(_)) => cx
++                .plan
++                .families
++                .access
++                .handle_info(src)
++                .map(|i| i.form)
++                .unwrap_or(HandleForm::Static),
++            _ => HandleForm::Static,
++        };
++        return super::handle::mixed_from_form(cx, fb, class, form, x);
++    }
++    Ok(x)
+ }
+ 
+ /// The lowered type of phi `phi`.
+diff --git a/crates/metal2vulkan/src/lower/access/root_sets.rs b/crates/metal2vulkan/src/lower/access/root_sets.rs
+index e4443a330590b92f6b3c0ad7f49d95f576fc85ac..1e864ae1352c5fd39a5fba89b79069bc5992e29d 100644
+--- a/crates/metal2vulkan/src/lower/access/root_sets.rs
++++ b/crates/metal2vulkan/src/lower/access/root_sets.rs
+@@ -19,16 +19,16 @@
+ 
+ use std::collections::BTreeMap;
+ 
+-use crate::air::ir::Value;
+ use crate::air::Entry;
+-use crate::budget::{tree_bytes, Meter};
++use crate::air::ir::{Value, ValueId};
++use crate::budget::{Meter, tree_bytes};
+ use crate::error::{AccessCause, Error};
+ use crate::lower::select::SelectCx;
+-use crate::memory::handles::{self, DomainKind};
++use crate::memory::handles::{self, DomainKind, HandleInfo};
+ use crate::memory::plan::MemoryPlan;
+ use crate::memory::provenance::{self, HandleClass, OffsetRange, Repr, Root, RootSetId};
+ 
+-use super::{blob, refuse, slot_root, Target};
++use super::{Target, blob, refuse, slot_root};
+ 
+ /// The facts of every root set a buffer pointer of the function names, by set.
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+@@ -37,6 +37,8 @@ pub struct RootSetFacts {
+     /// The domain of every texture or sampler handle an instruction of the function yields, by
+     /// [`HandleKey`].
+     handles: BTreeMap<HandleKey, Result<DomainKind, Error>>,
++    /// The class and representation form of each lowered handle instruction, by value.
++    handle_forms: BTreeMap<ValueId, HandleInfo>,
+     /// The ledger bytes the table holds.
+     charged: usize,
+ }
+@@ -154,6 +156,12 @@ impl RootSetFacts {
+         self.charged
+     }
+ 
++    /// The class and representation form of every lowered handle instruction, moved out for
++    /// `AccessPlan::handle_forms`.
++    pub(crate) fn take_handle_forms(&mut self) -> BTreeMap<ValueId, HandleInfo> {
++        std::mem::take(&mut self.handle_forms)
++    }
++
+     /// The domain of instruction value `v`, a texture or sampler handle of root set `cands` and
+     /// class `class`, as [`plan`] read it; `None` when it did not (no such handle).
+     pub(super) fn handle(
+@@ -226,8 +234,10 @@ fn read_handle(
+     facts: &mut RootSetFacts,
+     m: &mut Meter,
+ ) -> Result<(), Error> {
+-    let v = crate::air::ir::ValueId::from_index(i).and_then(|id| mp.values.value(id));
+-    let Some(v @ Value::Inst(_)) = v else {
++    let Some(vid) = ValueId::from_index(i) else {
++        return Ok(());
++    };
++    let Some(v @ Value::Inst(_)) = mp.values.value(vid) else {
+         return Ok(());
+     };
+     if !lowered_handle(class) {
+@@ -241,7 +251,7 @@ fn read_handle(
+         Ok(d) => Ok(d.kind()),
+         // The meter's stops end the attempt; a refusal is the handle's, kept for its uses.
+         Err(err @ (Error::LimitExceeded(_) | Error::Cancelled | Error::Budget(_))) => {
+-            return Err(err)
++            return Err(err);
+         }
+         Err(err) => Err(err),
+     };
+@@ -251,6 +261,18 @@ fn read_handle(
+     );
+     m.charge(bytes)?;
+     facts.charged = facts.charged.saturating_add(bytes);
++    if let Ok(d) = &kind {
++        if !facts.handle_forms.contains_key(&vid) {
++            let info = HandleInfo {
++                class,
++                form: d.form(),
++            };
++            let info_bytes = tree_bytes(1, std::mem::size_of::<(ValueId, HandleInfo)>());
++            m.charge(info_bytes)?;
++            facts.charged = facts.charged.saturating_add(info_bytes);
++            facts.handle_forms.insert(vid, info);
++        }
++    }
+     facts.handles.insert(key, kind);
+     Ok(())
+ }
+diff --git a/crates/metal2vulkan/src/lower/arith/aggregate.rs b/crates/metal2vulkan/src/lower/arith/aggregate.rs
+index a533643c6b220ee0bda7ad3b0b7310bc5d876139..b4074fa1da579831796534a6d10fe1dd5cd593e2 100644
+--- a/crates/metal2vulkan/src/lower/arith/aggregate.rs
++++ b/crates/metal2vulkan/src/lower/arith/aggregate.rs
+@@ -82,7 +82,7 @@ use crate::air::ir::{
+ };
+ use crate::budget::Meter;
+ use crate::error::{AccessCause, ArithCause, Error, Limit, Unsupported};
+-use crate::lower::arith::legal::{self, oversized, LoweredConst};
++use crate::lower::arith::legal::{self, LoweredConst, oversized};
+ use crate::lower::arith::{ArithPlan, ArithStrategy};
+ use crate::lower::emit::EmitCx;
+ use crate::lower::raytracing;
+@@ -184,7 +184,7 @@ fn static_handle(cx: &SelectCx<'_>, at: InstId) -> Result<Option<u32>, Error> {
+         // A handle of another class (an acceleration structure, a function table, a command
+         // buffer, a pipeline state, ...) is not followed out of an aggregate.
+         Some(Repr::Handle { .. }) => {
+-            return Err(Unsupported::access(AccessCause::HandleClass).into())
++            return Err(Unsupported::access(AccessCause::HandleClass).into());
+         }
+         // A pointer has a representation whenever provenance reached it.
+         None => return Err(other()),
+@@ -194,7 +194,7 @@ fn static_handle(cx: &SelectCx<'_>, at: InstId) -> Result<Option<u32>, Error> {
+     Ok(
+         match crate::lower::access::handle::domain_kind(cx, v, class)? {
+             handles::DomainKind::Static(one) => one.map(|c| c.handle()),
+-            handles::DomainKind::Heap => None,
++            handles::DomainKind::Heap | handles::DomainKind::Mixed => None,
+         },
+     )
+ }
+@@ -303,10 +303,10 @@ fn member(cx: &SelectCx<'_>, agg: Value, path: &[u32]) -> Result<Member, Error>
+                     agg = *inner;
+                 }
+                 InstKind::Phi { .. } if is_member_phi(cx, id) => {
+-                    return Ok(Member::Phi { phi: id, path })
++                    return Ok(Member::Phi { phi: id, path });
+                 }
+                 InstKind::Select { .. } => {
+-                    return opaque(cx, agg, ArithCause::PointerAggregateSelect)
++                    return opaque(cx, agg, ArithCause::PointerAggregateSelect);
+                 }
+                 InstKind::Load { .. } => return opaque(cx, agg, ArithCause::PointerAggregateLoad),
+                 _ => return opaque(cx, agg, ArithCause::PointerAggregateOther),
+@@ -736,6 +736,7 @@ fn null_member(cx: &SelectCx<'_>, at: InstId, ty: TypeId) -> Result<ArithStrateg
+         d @ (DemoteTy::FatPtr
+         | DemoteTy::Address
+         | DemoteTy::HandleIndex
++        | DemoteTy::MixedHandle
+         | DemoteTy::ArenaOffset) => Ok(ArithStrategy::Null(d)),
+         _ => Err(other()),
+     }
+@@ -880,9 +881,11 @@ pub fn null_value(
+     d: &DemoteTy,
+ ) -> BResult<SValue> {
+     match d {
+-        DemoteTy::FatPtr | DemoteTy::Address | DemoteTy::HandleIndex | DemoteTy::ArenaOffset => {
+-            zero_value(cx, fb, d)
+-        }
++        DemoteTy::FatPtr
++        | DemoteTy::Address
++        | DemoteTy::HandleIndex
++        | DemoteTy::MixedHandle
++        | DemoteTy::ArenaOffset => zero_value(cx, fb, d),
+         _ => Err(cx.fail("a null pointer in a representation of no pointer")),
+     }
+ }
+@@ -898,6 +901,9 @@ fn zero_value(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, d: &DemoteTy) -
+             }
+         }
+         DemoteTy::HandleIndex => k32(fb, handles::NULL_HANDLE),
++        DemoteTy::MixedHandle => {
++            crate::lower::access::handle::mixed_static_handle(fb, handles::NULL_HANDLE)
++        }
+         DemoteTy::ArenaOffset => k32(fb, 0),
+         DemoteTy::Composite(parts)
+             if parts.iter().any(|p| {
+@@ -906,6 +912,7 @@ fn zero_value(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, d: &DemoteTy) -
+                     DemoteTy::FatPtr
+                         | DemoteTy::Address
+                         | DemoteTy::HandleIndex
++                        | DemoteTy::MixedHandle
+                         | DemoteTy::ArenaOffset
+                         | DemoteTy::Composite(_)
+                 )
+diff --git a/crates/metal2vulkan/src/lower/arith/legal.rs b/crates/metal2vulkan/src/lower/arith/legal.rs
+index 5c0947d58584cb4040c78a454e1764d5030f9813..7475fab07a6097e4f9075d404f728e7484d47f92 100644
+--- a/crates/metal2vulkan/src/lower/arith/legal.rs
++++ b/crates/metal2vulkan/src/lower/arith/legal.rs
+@@ -33,11 +33,11 @@
+ //!   none. A scalar `bool` member converts implicitly and stays a `bool`. A chunked `bool` vector
+ //!   keeps its `bool` chunks, which SPIRV-Cross renders the same way: an open gap.
+ 
++use crate::air::Entry;
+ use crate::air::error::AbiError;
+ use crate::air::ir::{Const, ConstId, Type, TypeId as AirTypeId, TypeTable};
+-use crate::air::Entry;
+-use crate::device::requirements::VkFeature;
+ use crate::device::DeviceProfile;
++use crate::device::requirements::VkFeature;
+ use crate::error::{
+     ArithCause, Capability, Error, Feature, InputError, InputErrorKind, Location, LowerFamily,
+     Unsupported,
+@@ -527,7 +527,11 @@ pub fn check(p: &DeviceProfile, d: &DemoteTy) -> Result<(), Error> {
+     match d {
+         DemoteTy::Scalar(s) | DemoteTy::Vector { elem: s, .. } => check_scalar(p, *s),
+         DemoteTy::Composite(parts) => parts.iter().try_for_each(|m| check(p, m)),
+-        _ => Err(not_lowered()),
++        DemoteTy::FatPtr
++        | DemoteTy::Address
++        | DemoteTy::ArenaOffset
++        | DemoteTy::HandleIndex
++        | DemoteTy::MixedHandle => Ok(()),
+     }
+ }
+ 
+@@ -777,9 +781,11 @@ pub fn spirv_type(mb: &mut ModuleBuilder, d: &DemoteTy) -> BResult<Option<TypeId
+             })?
+         }
+         // A pointer member of a member-wise phi's composite is the access family's.
+-        DemoteTy::FatPtr | DemoteTy::Address | DemoteTy::ArenaOffset | DemoteTy::HandleIndex => {
+-            return crate::lower::access::spirv_type(mb, d)
+-        }
++        DemoteTy::FatPtr
++        | DemoteTy::Address
++        | DemoteTy::ArenaOffset
++        | DemoteTy::HandleIndex
++        | DemoteTy::MixedHandle => return crate::lower::access::spirv_type(mb, d),
+     }))
+ }
+ 
+diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
+index 3f163a43cb111ca7074c11f79417db1537c9fa7a..33bd881b2d179b7c9305f14151e755fb707bd7bb 100644
+--- a/crates/metal2vulkan/src/lower/emit.rs
++++ b/crates/metal2vulkan/src/lower/emit.rs
+@@ -37,11 +37,11 @@ use std::cell::RefCell;
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::rc::Rc;
+ 
+-use crate::air::ir::{Body, InstId, InstKind, Value, ValueId, ValueIndex};
+ use crate::air::Entry;
+-use crate::budget::{tree_bytes, vec_bytes, Growth, Meter};
++use crate::air::ir::{Body, InstId, InstKind, Value, ValueId, ValueIndex};
++use crate::budget::{Growth, Meter, tree_bytes, vec_bytes};
+ use crate::error::{Error, InternalError, InternalKind, LowerFamily};
+-use crate::lower::select::{entry_param_family, param_binding, FamilyPlans, Plan, SelectorForm};
++use crate::lower::select::{FamilyPlans, Plan, SelectorForm, entry_param_family, param_binding};
+ use crate::lower::strategy::Strategy;
+ use crate::lower::view::EntryView;
+ use crate::lower::{
+@@ -53,7 +53,7 @@ use crate::pipeline::interface::PushLoc;
+ use crate::pipeline::sym::{PushField, SlotRef, Stage};
+ use crate::spirv::builder::constructs::{ArmEnd, ArmFn};
+ use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
+-use crate::spirv::dead::{remove_dead_keeping, Offer};
++use crate::spirv::dead::{Offer, remove_dead_keeping};
+ use crate::spirv::error::{BResult, BuildError, Dangling};
+ use crate::spirv::ids::{BlockId as SBlockId, DemoteTy, GlobalId, TypeId, Value as SValue, VarId};
+ use crate::spirv::ir::{
+@@ -171,6 +171,9 @@ pub struct EmitCx<'a> {
+     /// The SPIR-V value of each AIR value in the block being emitted, by [`ValueId`], and the
+     /// values [`EmitCx::hold`] binds for the whole function.
+     env: Vec<Option<SValue>>,
++    /// Values overwritten while a mixed-handle branch is emitted (a mixed handle decoded to its
++    /// static selector or heap operand), innermost last.
++    overrides: Vec<(ValueId, SValue)>,
+     /// The values bound in `env` since the block opened, so opening the next block clears them.
+     bound: Vec<ValueId>,
+     /// Invocation-invariant values emitted since the block opened, in the function's entry block
+@@ -292,6 +295,7 @@ impl<'a> EmitCx<'a> {
+             plan: self.plan,
+             decl: self.decl,
+             env: Vec::new(),
++            overrides: Vec::new(),
+             bound: Vec::new(),
+             memo: Vec::new(),
+             spine: Vec::new(),
+@@ -800,7 +804,20 @@ impl<'a> EmitCx<'a> {
+ 
+     /// The SPIR-V value of AIR value `v` in the open block: a value bound in the block, a
+     /// parameter's value from its family, or a constant.
++    /// Bind `v` to `x` for the enclosing mixed-handle branch.
++    pub(crate) fn push_override(&mut self, v: ValueId, x: SValue) {
++        self.overrides.push((v, x));
++    }
++
++    /// Remove the innermost mixed-handle branch binding.
++    pub(crate) fn pop_override(&mut self) {
++        self.overrides.pop();
++    }
++
+     pub fn operand(&mut self, fb: &mut FunctionBuilder<'_>, v: ValueId) -> BResult<SValue> {
++        if let Some((_, x)) = self.overrides.iter().rev().find(|(k, _)| *k == v) {
++            return Ok(*x);
++        }
+         if let Some(Some(x)) = self.env.get(v.index()) {
+             return Ok(*x);
+         }
+@@ -1001,6 +1018,7 @@ impl<'a> Emitter<'a> {
+                 plan,
+                 decl,
+                 env: vec![None; plan.values.len()],
++                overrides: Vec::new(),
+                 bound: Vec::new(),
+                 memo: Vec::new(),
+                 spine: Vec::new(),
+@@ -1392,7 +1410,8 @@ impl CodeEmitter for Emitter<'_> {
+             DemoteTy::FatPtr
+             | DemoteTy::Address
+             | DemoteTy::ArenaOffset
+-            | DemoteTy::HandleIndex => access::spirv_type(m, ty)?,
++            | DemoteTy::HandleIndex
++            | DemoteTy::MixedHandle => access::spirv_type(m, ty)?,
+             _ => arith::spirv_type(m, ty)?,
+         };
+         match found {
+@@ -1782,9 +1801,9 @@ pub fn emit_module(e: &Entry, plan: &Plan, m: &mut Meter) -> Result<Emitted, Err
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::air::ir::BlockId;
+     use crate::air::ir::build::ModuleBuilder as AirBuilder;
+     use crate::air::ir::inst::FastMath;
+-    use crate::air::ir::BlockId;
+     use crate::spirv::ids::ScalarTy;
+ 
+     /// A phi's incoming value is read by the parallel copy at the end of its incoming block, so
+diff --git a/crates/metal2vulkan/src/lower/sampler/select.rs b/crates/metal2vulkan/src/lower/sampler/select.rs
+index 14c81c3d5cd750d56802e5c6bfc700325c29d784..dab5e6b04502745d20f167332ad799305be294b2 100644
+--- a/crates/metal2vulkan/src/lower/sampler/select.rs
++++ b/crates/metal2vulkan/src/lower/sampler/select.rs
+@@ -13,10 +13,11 @@ use crate::error::{
+ use crate::lower::access::handle::HandleTarget;
+ use crate::lower::select::SelectCx;
+ use crate::lower::texture::{
+-    texel_conv, AbsentArgument, ImageRef, NullArm, Prelude, Switch, TexelClass, TexelConv,
+-    TexelForm, TextureStrategy,
++    AbsentArgument, ImageRef, Mixed, NullArm, Prelude, Switch, TexelClass, TexelConv, TexelForm,
++    TextureStrategy, texel_conv,
+ };
+-use crate::memory::handles::Candidate;
++use crate::memory::handles::{Candidate, DomainKind, HandleForm};
++use crate::memory::provenance::HandleClass;
+ use crate::pipeline::artifact::PrecisionNote;
+ use crate::pipeline::sym::{ImageAccess, SamplerRef, SlotClass, SlotRef, Stage};
+ 
+@@ -291,6 +292,25 @@ pub fn select_sampling(
+     if texture == HandleTarget::One(Candidate::Absent) {
+         return AbsentArgument::select(cx, at, inst);
+     }
++    if matches!(
++        crate::lower::access::handle::domain_kind(cx, smp, HandleClass::Sampler),
++        Ok(DomainKind::Mixed)
++    ) {
++        let handle = id(cx, smp)?;
++        let tex = texture.clone();
++        let static_arm = cx.with_handle_view(smp, HandleForm::Static, |cx| {
++            select_sampling(cx, at, inst, t, args, tex, m)
++        })?;
++        let heap_arm = cx.with_handle_view(smp, HandleForm::Heap, |cx| {
++            select_sampling(cx, at, inst, t, args, texture, m)
++        })?;
++        return Ok(TextureStrategy::Mixed(Box::new(Mixed {
++            handle,
++            class: HandleClass::Sampler,
++            static_: Box::new(static_arm),
++            heap: Box::new(heap_arm),
++        })));
++    }
+     // A static texture sampled through an argument buffer's sampler would pair the slot's own
+     // image with the heap sampler; it is not implemented.
+     if crate::lower::access::handle::heap_sampler_target(cx, smp)?.is_some() {
+@@ -470,6 +490,24 @@ pub fn select_heap_sampling(
+     let smp = ops
+         .get(TexRole::Sampler)
+         .ok_or_else(|| cx.invariant("a sampling call without a sampler"))?;
++    if matches!(
++        crate::lower::access::handle::domain_kind(cx, smp, HandleClass::Sampler),
++        Ok(DomainKind::Mixed)
++    ) {
++        let smp_handle = id(cx, smp)?;
++        let static_arm = cx.with_handle_view(smp, HandleForm::Static, |cx| {
++            select_heap_sampling(cx, at, inst, t, args, group, handle, m)
++        })?;
++        let heap_arm = cx.with_handle_view(smp, HandleForm::Heap, |cx| {
++            select_heap_sampling(cx, at, inst, t, args, group, handle, m)
++        })?;
++        return Ok(TextureStrategy::Mixed(Box::new(Mixed {
++            handle: smp_handle,
++            class: HandleClass::Sampler,
++            static_: Box::new(static_arm),
++            heap: Box::new(heap_arm),
++        })));
++    }
+     let s = match crate::lower::access::handle::heap_sampler_target(cx, smp)? {
+         Some(h) => SamplerArg::Heap(h),
+         None => match crate::lower::access::handle::sampler_target(cx, smp, m)? {
+@@ -1978,7 +2016,7 @@ fn select_one(
+         (ImageRef::Slot(_), SamplerArg::Heap(_)) => {
+             return Err(
+                 Unsupported::argument_buffer(ArgumentBufferCause::HeapSamplerOnSlotTexture).into(),
+-            )
++            );
+         }
+     };
+     // A depth comparison, the device's, reads the texture's depth image, which Vulkan may hold
+@@ -2057,7 +2095,7 @@ fn clamps_reference(
+     let bit = match sampler {
+         SamplerArg::Static(SamplerRef::Slot(n), _) if n < 16 => 1u32 << n,
+         SamplerArg::Static(SamplerRef::Slot(_), _) => {
+-            return Err(cx.invariant("a sampler slot past Metal's 16"))
++            return Err(cx.invariant("a sampler slot past Metal's 16"));
+         }
+         SamplerArg::Static(SamplerRef::Constexpr(_), _) => DepthCompares::CONSTEXPR,
+         SamplerArg::Heap(_) => DepthCompares::ARGUMENT,
+diff --git a/crates/metal2vulkan/src/lower/select.rs b/crates/metal2vulkan/src/lower/select.rs
+index 75a11330ac2d9475c4e1fac12b5ae6f4430998ad..3972d3fcf78403c3a4b33594738f37a0aa5c9dcc 100644
+--- a/crates/metal2vulkan/src/lower/select.rs
++++ b/crates/metal2vulkan/src/lower/select.rs
+@@ -38,19 +38,19 @@
+ use std::borrow::Cow;
+ use std::collections::{BTreeMap, BTreeSet};
+ 
++use crate::air::Entry;
+ use crate::air::abi::{Builtin, ImageblockKind, ParamBinding, ParamRole};
+ use crate::air::error::Location;
+ use crate::air::intrinsics::{AirIntrinsic, FunctionConstant, FunctionTable, LlvmIntrinsic};
+ use crate::air::ir::{
+     Body, CastOp, FuncId, Idx, Inst, InstId, InstKind, Type, TypeId, Value, ValueId, ValueIndex,
+ };
+-use crate::air::Entry;
+-use crate::budget::{tree_bytes, Growth, Meter};
++use crate::budget::{Growth, Meter, tree_bytes};
++use crate::device::DeviceProfile;
+ use crate::device::function_storage;
+ use crate::device::profile::Limits;
+ use crate::device::requirements::VkLimit;
+ use crate::device::subgroup::{self, SimdClass, SubgroupRequirement, Tier};
+-use crate::device::DeviceProfile;
+ use crate::error::{
+     Capability, DiagName, Error, Feature, IdentityCause, ImageblockCause, InternalError,
+     InternalKind, LowerFamily, Unsupported,
+@@ -62,6 +62,7 @@ use crate::lower::{
+     access, arith, dispatch, fragment, mesh, raytracing, sampler, simd, stage_io, sync,
+     tessellation, texture,
+ };
++use crate::memory::handles::HandleForm;
+ use crate::memory::static_root::{self, MemoryPlan};
+ use crate::pipeline::artifact::PrecisionNote;
+ use crate::pipeline::facts::RuntimeFact;
+@@ -468,6 +469,9 @@ pub struct SelectCx<'a> {
+     /// What each root set a buffer pointer of the function names holds, read once per set before
+     /// any instruction is selected.
+     pub(crate) root_sets: access::root_sets::RootSetFacts,
++    /// Handle values whose domain is viewed as one form while a mixed handle's branch is planned
++    /// ([`handle::domain_kind`]).
++    pub(crate) handle_views: Vec<(ValueId, HandleForm)>,
+     /// What each pointer phi's incoming values are, read once per phi before any instruction is
+     /// selected.
+     pub(crate) phis: access::phis::PhiFacts,
+@@ -486,6 +490,32 @@ impl SelectCx<'_> {
+         }
+     }
+ 
++    /// The form handle value `v` is viewed as while planning a mixed handle's branch.
++    pub(crate) fn handle_view(&self, v: Value) -> Option<HandleForm> {
++        let id = self.values.id(v)?;
++        self.handle_views
++            .iter()
++            .rev()
++            .find(|(k, _)| *k == id)
++            .map(|(_, f)| *f)
++    }
++
++    /// Plan `f` with handle value `v` viewed as `form`.
++    pub(crate) fn with_handle_view<T>(
++        &mut self,
++        v: Value,
++        form: HandleForm,
++        f: impl FnOnce(&mut Self) -> Result<T, Error>,
++    ) -> Result<T, Error> {
++        let Some(id) = self.values.id(v) else {
++            return f(self);
++        };
++        self.handle_views.push((id, form));
++        let r = f(self);
++        self.handle_views.pop();
++        r
++    }
++
+     /// The AIR type of `v` in the entry function.
+     pub fn value_ty(&self, v: Value) -> Option<TypeId> {
+         self.entry.module.value_ty(self.func, v)
+@@ -662,7 +692,7 @@ pub fn param_family(stage: Stage, role: &ParamRole) -> Result<LowerFamily, Error
+         // A kernel's explicit imageblock is threadgroup staging, reached only through its
+         // intrinsics, which refuse what it cannot model; the implicit one is tile shading.
+         ParamRole::Imageblock(ib) if ib.kind == ImageblockKind::Implicit || ib.alias_implicit => {
+-            return refuse(Feature::TileShading)
++            return refuse(Feature::TileShading);
+         }
+         ParamRole::Imageblock(ib)
+             if stage == Stage::Kernel && ib.kind == ImageblockKind::Explicit =>
+@@ -676,7 +706,7 @@ pub fn param_family(stage: Stage, role: &ParamRole) -> Result<LowerFamily, Error
+             LowerFamily::Fragment
+         }
+         ParamRole::Imageblock(_) => {
+-            return Err(Unsupported::imageblocks(ImageblockCause::Stage).into())
++            return Err(Unsupported::imageblocks(ImageblockCause::Stage).into());
+         }
+         ParamRole::AccelerationStructure { .. } => LowerFamily::RayTracing,
+         ParamRole::FunctionTable(_) => return refuse(Feature::DynamicCall),
+@@ -945,7 +975,7 @@ fn select_inst(
+         LowerFamily::RayTracing => Strategy::RayTracing(raytracing::select(cx, at, inst, m)?),
+         LowerFamily::Mesh => Strategy::Mesh(mesh::select(cx, at, inst)?),
+         LowerFamily::StageIo | LowerFamily::Dispatch => {
+-            return Err(invariant("an instruction routed to an interface family"))
++            return Err(invariant("an instruction routed to an interface family"));
+         }
+     })
+ }
+@@ -1140,6 +1170,7 @@ pub fn select(
+         families: FamilyPlans::default(),
+         shapes: access::local::Shapes::default(),
+         root_sets,
++        handle_views: Vec::new(),
+         phis: access::phis::PhiFacts::default(),
+         func: e.func,
+         observed,
+@@ -1659,6 +1690,8 @@ fn finish(
+         Stage::Vertex | Stage::Fragment => None,
+     };
+ 
++    let handle_forms = cx.root_sets.take_handle_forms();
++    cx.families.access.handle_forms = handle_forms;
+     let precision: Vec<PrecisionNote> = cx.precision.into_iter().collect();
+     let plan = Plan {
+         stage,
+diff --git a/crates/metal2vulkan/src/lower/texture/emit.rs b/crates/metal2vulkan/src/lower/texture/emit.rs
+index 924e3c741d476b454462912349957ba157152567..eb13e52fdf13e8a76008dc7e02ee48c85b6cb9b7 100644
+--- a/crates/metal2vulkan/src/lower/texture/emit.rs
++++ b/crates/metal2vulkan/src/lower/texture/emit.rs
+@@ -4,10 +4,10 @@ use crate::air::ir::{InstId, ValueId};
+ use crate::lower::access::imageblock;
+ use crate::lower::arith::narrow;
+ use crate::lower::emit::EmitCx;
+-use crate::lower::sync::barrier::{memory_model, BarrierModel};
++use crate::lower::sync::barrier::{BarrierModel, memory_model};
+ use crate::pipeline::lower_inputs::StorageImageClass;
+-use crate::spirv::builder::constructs::{ArmEnd, ArmFn, LoopFn, LoopSpec};
+ use crate::spirv::builder::FunctionBuilder;
++use crate::spirv::builder::constructs::{ArmEnd, ArmFn, LoopFn, LoopSpec};
+ use crate::spirv::error::BResult;
+ use crate::spirv::ids::{ConstId, TypeId, Value as SValue};
+ use crate::spirv::ir::{
+@@ -19,7 +19,7 @@ use super::slice::Slice;
+ use super::{
+     Coord, ImageDecl, ImageRef, QueryKind, QueryOp, Read, TexelClass, TexelConv, TexelForm,
+ };
+-use super::{NullArm, Prelude, Switch, TextureStrategy, Write};
++use super::{Mixed, NullArm, Prelude, Switch, TextureStrategy, Write};
+ use crate::memory::handles::{HANDLE_ALPHA_ONE, NEUTRAL_ELEMENT, NULL_HANDLE};
+ use crate::memory::leaf::Coherence;
+ 
+@@ -85,6 +85,7 @@ pub(super) fn value(
+             return Ok(null_value(cx, fb, &a.value)?.first().copied());
+         }
+         TextureStrategy::Words(w) => return super::words::emit(cx, fb, w),
++        TextureStrategy::Mixed(m) => return mixed(cx, fb, m),
+     }))
+ }
+ 
+@@ -136,6 +137,39 @@ fn switch(
+     Ok(merged.first().copied())
+ }
+ 
++/// Emit a mixed-handle operation: branch on the handle's tag, overriding the operand with its
++/// static index or its heap element in each arm.
++fn mixed(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, m: &Mixed) -> BResult<Option<SValue>> {
++    let h = cx.operand(fb, m.handle)?;
++    let low = fb.composite_extract(h, &[0])?;
++    let high = fb.composite_extract(h, &[1])?;
++    let tag_mask = u32s(fb, 1, crate::lower::access::handle::MIXED_STATIC_TAG)?;
++    let tag = fb.binary(BinOp::BitwiseAnd, high, tag_mask)?;
++    let zero = u32s(fb, 1, 0)?;
++    let is_static = fb.binary(BinOp::INotEqual, tag, zero)?;
++    let heap = crate::lower::access::handle::mixed_heap_operand(cx, fb, m.class, low, high)?;
++    let handle = m.handle;
++    let static_strategy = &*m.static_;
++    let heap_strategy = &*m.heap;
++    let merged = fb.if_(
++        cx,
++        is_static,
++        Box::new(move |fb, cx: &mut EmitCx<'_>| {
++            cx.push_override(handle, low);
++            let v = value(cx, fb, static_strategy, None)?;
++            cx.pop_override();
++            Ok(ArmEnd::FallThrough(v.into_iter().collect()))
++        }),
++        Some(Box::new(move |fb, cx: &mut EmitCx<'_>| {
++            cx.push_override(handle, heap);
++            let v = value(cx, fb, heap_strategy, None)?;
++            cx.pop_override();
++            Ok(ArmEnd::FallThrough(v.into_iter().collect()))
++        })),
++    )?;
++    Ok(merged.0.into_iter().next())
++}
++
+ /// The values of a switch-at-use's `handles`, outermost first.
+ fn selectors(
+     cx: &mut EmitCx<'_>,
+@@ -1302,7 +1336,7 @@ pub fn to_image(
+         StorageImageClass::AlphaInRed => {
+             return Err(crate::spirv::error::BuildError::Type(
+                 crate::spirv::error::TypeRule::FunctionSignature,
+-            ))
++            ));
+         }
+         StorageImageClass::SharedExponentBits => shared_exponent_word(fb, form, x, half_up)?,
+     };
+diff --git a/crates/metal2vulkan/src/lower/texture/mod.rs b/crates/metal2vulkan/src/lower/texture/mod.rs
+index d8dee021323dffa10d5d00006a96bfb9f90ccb3e..529b4c0fcc3cf79719f6e13d6d18434de7840f3f 100644
+--- a/crates/metal2vulkan/src/lower/texture/mod.rs
++++ b/crates/metal2vulkan/src/lower/texture/mod.rs
+@@ -213,26 +213,27 @@ mod words;
+ 
+ pub use atomic::TexAtomic;
+ pub(crate) use emit::{
+-    dispatch, heap_element, heap_element_index, identity_id, identity_word, live_or_zero,
+-    occupancy_live, rgb9e5_word, slot_image, with_word, zero_of_demote, NullLeaf,
+-    SRGB_DECODE_WORDS,
++    NullLeaf, SRGB_DECODE_WORDS, dispatch, heap_element, heap_element_index, identity_id,
++    identity_word, live_or_zero, occupancy_live, rgb9e5_word, slot_image, with_word,
++    zero_of_demote,
+ };
+ pub use emit::{emit, held_texel, to_image};
+ pub(crate) use slot::depth_comparison;
+ pub use status::StatusUse;
+ #[cfg(test)]
+ pub(crate) use words::written_words;
+-pub(crate) use words::{gate as words_gate, HANDLE_WORD, HANDLE_WORD_SHIFT};
++pub(crate) use words::{HANDLE_WORD, HANDLE_WORD_SHIFT, gate as words_gate};
+ 
+ use crate::lower::access::handle::HandleTarget;
+-use crate::memory::handles::{Candidate, HeapGroups};
++use crate::memory::handles::{Candidate, DomainKind, HandleForm, HeapGroups};
+ use crate::memory::leaf::Coherence;
++use crate::memory::provenance::HandleClass;
+ use crate::pipeline::lower_inputs::StorageImageClass;
+ use crate::pipeline::sym::{ImageAccess, ImageHandleClass};
+ #[cfg(test)]
+ pub use slot::max_levels;
+ pub use slot::{
+-    finish, heap_layout_features, HeapPlan, ImageDecl, ReadCheck, SlotPlan, TexelClass,
++    HeapPlan, ImageDecl, ReadCheck, SlotPlan, TexelClass, finish, heap_layout_features,
+ };
+ pub(crate) use slot::{identity_class, image_class};
+ use std::borrow::Cow;
+@@ -605,6 +606,9 @@ pub enum TextureStrategy {
+     /// Under the identity domains, a texture buffer slot's read, write or width query, whose
+     /// texture may be held as words (`words`).
+     Words(Box<words::Words>),
++    /// A texture or sampler operation on a mixed static/heap handle: a branch on the handle's
++    /// tag, the static candidates' operation or the heap one.
++    Mixed(Box<Mixed>),
+ }
+ 
+ /// An operation on the absent handle, alone or as a switch-at-use's arm. Metal gives a read through
+@@ -661,6 +665,21 @@ pub struct Switch {
+     pub prelude: Prelude,
+ }
+ 
++/// A texture or sampler operation on a mixed handle [`crate::memory::handles::Domain::Mixed`]:
++/// the static branch is emitted with the handle overridden by its static handle index, the heap
++/// branch with the handle overridden by its heap element (or sampler identity id).
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Mixed {
++    /// The mixed handle value, a `uvec2` (`DemoteTy::MixedHandle`).
++    pub handle: ValueId,
++    /// Its class (texture or sampler).
++    pub class: HandleClass,
++    /// The operation on its static candidates.
++    pub static_: Box<TextureStrategy>,
++    /// The operation on its heap element.
++    pub heap: Box<TextureStrategy>,
++}
++
+ /// What a switch-at-use computes before its dispatch, in the use's own position, so that no
+ /// tangled instruction lies inside it.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -705,6 +724,7 @@ impl Switch {
+             }
+             Some(TextureStrategy::Sampling(_)) => "sampler.sample.switch",
+             Some(TextureStrategy::AbsentArgument(_)) => "texture.absent_argument.switch",
++            Some(TextureStrategy::Mixed(_)) => "texture.mixed.switch",
+             _ => "texture.null.switch",
+         })
+     }
+@@ -804,6 +824,7 @@ impl TextureStrategy {
+             TextureStrategy::ExtendedSample(e) => e.name(),
+             TextureStrategy::AbsentArgument(_) => AbsentArgument::NAME,
+             TextureStrategy::Words(w) => w.name(),
++            TextureStrategy::Mixed(_) => "texture.mixed",
+         })
+     }
+ 
+@@ -851,6 +872,11 @@ impl TextureStrategy {
+             TextureStrategy::Words(w) => {
+                 w.native.base_words() + words::SITE_WORDS + w.through_words()
+             }
++            TextureStrategy::Mixed(m) => m
++                .static_
++                .base_words()
++                .saturating_add(m.heap.base_words())
++                .saturating_add(16),
+         }
+     }
+ }
+@@ -1331,19 +1357,53 @@ pub fn select(
+         return Err(refuse());
+     }
+     let slice = t.op == TexOp::WriteImageblockSlice;
++    if matches!(
++        crate::lower::access::handle::domain_kind(cx, tex, HandleClass::Texture),
++        Ok(DomainKind::Mixed)
++    ) {
++        let handle = id(cx, tex)?;
++        let static_arm = cx.with_handle_view(tex, HandleForm::Static, |cx| {
++            select_for_handle(cx, at, inst, t, &ops, tex, sampling, slice, m)
++        })?;
++        let heap_arm = cx.with_handle_view(tex, HandleForm::Heap, |cx| {
++            select_for_handle(cx, at, inst, t, &ops, tex, sampling, slice, m)
++        })?;
++        return Ok(TextureStrategy::Mixed(Box::new(Mixed {
++            handle,
++            class: HandleClass::Texture,
++            static_: Box::new(static_arm),
++            heap: Box::new(heap_arm),
++        })));
++    }
++    select_for_handle(cx, at, inst, t, &ops, tex, sampling, slice, m)
++}
++
++/// Select `t` of texture operand `tex` under the current handle view (`SelectCx::with_handle_view`).
++#[allow(clippy::too_many_arguments)]
++fn select_for_handle(
++    cx: &mut SelectCx<'_>,
++    at: InstId,
++    inst: &Inst,
++    t: &crate::air::intrinsics::Texture,
++    ops: &Operands<'_>,
++    tex: Value,
++    sampling: bool,
++    slice: bool,
++    m: &mut Meter,
++) -> Result<TextureStrategy, Error> {
+     if let Some(handle) = crate::lower::access::handle::heap_target(cx, tex)? {
+         let group = heap_group(cx, tex, m)?;
+         if slice {
+             // A slice write to a heap element writes it as a heap write does.
+-            return slice::select(cx, (at, t), &ops, ImageRef::Heap { group, handle }, m);
++            return slice::select(cx, (at, t), ops, ImageRef::Heap { group, handle }, m);
+         }
+         if sampling {
+             // The heap element through a separate heap sampler.
+             return crate::lower::sampler::select_heap_sampling(
+-                cx, at, inst, t, &call.args, group, handle, m,
++                cx, at, inst, t, ops.args, group, handle, m,
+             );
+         }
+-        return select_image(cx, (at, inst), t, &ops, ImageRef::Heap { group, handle }, m);
++        return select_image(cx, (at, inst), t, ops, ImageRef::Heap { group, handle }, m);
+     }
+     let target = crate::lower::access::handle::texture_target(cx, tex, m)?;
+     // A slot bound in an extended-range format is read, written, and sampled (the sampler
+@@ -1369,14 +1429,14 @@ pub fn select(
+     if slice {
+         return match target {
+             HandleTarget::One(Candidate::Texture(index)) => {
+-                slice::select(cx, (at, t), &ops, ImageRef::Slot(index), m)
++                slice::select(cx, (at, t), ops, ImageRef::Slot(index), m)
+             }
+             // A slice write to a switched or null texture is not modelled yet.
+             _ => Err(Unsupported::imageblocks(ImageblockCause::SliceWrite).into()),
+         };
+     }
+     if sampling {
+-        return crate::lower::sampler::select_sampling(cx, at, inst, t, &call.args, target, m);
++        return crate::lower::sampler::select_sampling(cx, at, inst, t, ops.args, target, m);
+     }
+     let null = |cx: &SelectCx<'_>| -> Result<NullArm, Error> {
+         Ok(match t.op {
+@@ -1387,7 +1447,7 @@ pub fn select(
+     };
+     match target {
+         HandleTarget::One(Candidate::Texture(index)) => {
+-            select_image(cx, (at, inst), t, &ops, ImageRef::Slot(index), m)
++            select_image(cx, (at, inst), t, ops, ImageRef::Slot(index), m)
+         }
+         HandleTarget::One(Candidate::Absent) => AbsentArgument::select(cx, at, inst),
+         HandleTarget::One(_) => Err(cx.invariant("a texture operand with a sampler candidate")),
+@@ -1404,7 +1464,7 @@ pub fn select(
+                 let arm = match c {
+                     // A switch-at-use's arm reads its slot's image.
+                     Candidate::Texture(index) => {
+-                        select_image(cx, (at, inst), t, &ops, ImageRef::Slot(index), m)?
++                        select_image(cx, (at, inst), t, ops, ImageRef::Slot(index), m)?
+                     }
+                     Candidate::Absent => AbsentArgument::select(cx, at, inst)?,
+                     _ => return Err(cx.invariant("a texture operand with a sampler candidate")),
+@@ -2171,6 +2231,12 @@ fn read_through(
+         None => None,
+         Some(s) if read_sampler(cx, s) => None,
+         Some(s) => {
++            if matches!(
++                crate::lower::access::handle::domain_kind(cx, s, HandleClass::Sampler),
++                Ok(DomainKind::Mixed)
++            ) {
++                return Err(refuse());
++            }
+             let sampler = match crate::lower::access::handle::heap_sampler_target(cx, s)? {
+                 Some(h) => ReadSampler::Heap(h),
+                 None => match crate::lower::access::handle::sampler_target(cx, s, m)? {
+@@ -2414,7 +2480,7 @@ fn select_query(
+         // as Metal requires of `read_write` (Apple's `MTLTextureUsage.shaderWrite` documentation).
+         // A `write` member's texture need not have a sampled view, so its count stays refused.
+         Query::NumMipLevels if storage && image.heap() && heap_write_only(cx, image) => {
+-            return Err(refuse())
++            return Err(refuse());
+         }
+         Query::NumMipLevels if storage => {
+             mark(cx, image, |u| u.levels = true);
+diff --git a/crates/metal2vulkan/src/memory/alloca.rs b/crates/metal2vulkan/src/memory/alloca.rs
+index ab5cc87bd0eda5780985bbf8d2525699fda55471..1db874800e0e18fe1a297efa68fc6ef2855cf735 100644
+--- a/crates/metal2vulkan/src/memory/alloca.rs
++++ b/crates/metal2vulkan/src/memory/alloca.rs
+@@ -46,9 +46,9 @@
+ use std::collections::BTreeMap;
+ 
+ use super::fragment;
+-use crate::air::ir::{Const, ConstId as AirConstId, Type, TypeId as AirTypeId, TypeLayouts, Value};
+ use crate::air::Entry;
+-use crate::budget::{tree_bytes, Meter};
++use crate::air::ir::{Const, ConstId as AirConstId, Type, TypeId as AirTypeId, TypeLayouts, Value};
++use crate::budget::{Meter, tree_bytes};
+ use crate::device::DeviceProfile;
+ use crate::error::{AccessCause, Error, Unsupported};
+ use crate::lower::arith::{self, LoweredConst};
+@@ -163,6 +163,7 @@ impl TypedTy {
+                 DemoteTy::FatPtr => 16,
+                 DemoteTy::Address => 8,
+                 DemoteTy::ArenaOffset | DemoteTy::HandleIndex => 4,
++                DemoteTy::MixedHandle => 8,
+             }
+         }
+         fn round_to(v: u64, align: u64) -> u64 {
+diff --git a/crates/metal2vulkan/src/memory/handles.rs b/crates/metal2vulkan/src/memory/handles.rs
+index 28b44237ee9e7d2848df42c186c3c979e89ab354..5c2c78ca88ca7370f05cad17ff2686f9a41a281d 100644
+--- a/crates/metal2vulkan/src/memory/handles.rs
++++ b/crates/metal2vulkan/src/memory/handles.rs
+@@ -362,10 +362,9 @@ fn walk_roots(
+                 Some(c) if class == HandleClass::Sampler => out.place(c, m)?,
+                 _ => return Err(not_implemented(Feature::HandleAsPointer)),
+             },
+-            // A handle loaded from an argument buffer or from memory beside static candidates: a
+-            // use reaches a pure heap handle through its heap target first, so a dynamic root
+-            // walked here is merged with a static one.
+-            Root::Dynamic => return Err(refused(Abc::StaticAndHeap)),
++            // A handle loaded from an argument buffer: the walk collects static candidates
++            // beside it; `domain` tells a pure heap handle from a mixed one.
++            Root::Dynamic => {}
+             // The read sampler has no value and samples nothing: a sample through it, and a merge
+             // or copy of it, are refused here.
+             Root::Call(_) => return Err(not_implemented(Feature::Lowering(LowerFamily::Sampler))),
+@@ -406,6 +405,13 @@ pub enum Domain {
+     Static(Vec<Candidate>),
+     /// Loaded from an argument buffer: a set-1 heap element, [`NEUTRAL_ELEMENT`] for null.
+     Heap,
++    /// A merge of static candidates (`statics`, sorted) with argument-buffer handles (`heap`).
++    Mixed {
++        /// The static candidates the handle may take.
++        statics: Vec<Candidate>,
++        /// Whether the handle may be a set-1 heap element.
++        heap: bool,
++    },
+ }
+ 
+ /// What selection reads of a handle's [`Domain`] wherever the candidates themselves are not
+@@ -416,6 +422,8 @@ pub enum DomainKind {
+     Static(Option<Candidate>),
+     /// [`Domain::Heap`].
+     Heap,
++    /// [`Domain::Mixed`].
++    Mixed,
+ }
+ 
+ impl Domain {
+@@ -427,10 +435,40 @@ impl Domain {
+                 _ => None,
+             }),
+             Domain::Heap => DomainKind::Heap,
++            Domain::Mixed { .. } => DomainKind::Mixed,
+         }
+     }
+ }
+ 
++/// The lowered representation of handle values of a domain ([`DomainKind`]).
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub enum HandleForm {
++    /// Static candidates (`DemoteTy::HandleIndex`).
++    Static,
++    /// A set-1 heap element (`DemoteTy::HandleIndex`, or the sampler's uvec2 id).
++    Heap,
++    /// Both (`DemoteTy::MixedHandle`): a uvec2 `(payload, tag)` distinguished by the tag bit.
++    Mixed,
++}
++
++impl DomainKind {
++    /// The representation form of the domain.
++    pub fn form(self) -> HandleForm {
++        match self {
++            DomainKind::Static(_) => HandleForm::Static,
++            DomainKind::Heap => HandleForm::Heap,
++            DomainKind::Mixed => HandleForm::Mixed,
++        }
++    }
++}
++
++/// The class and representation form of a lowered handle value instruction.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct HandleInfo {
++    pub class: HandleClass,
++    pub form: HandleForm,
++}
++
+ /// Whether every root of `roots` is `Dynamic` or null, with at least one `Dynamic`.
+ fn heap_roots(roots: &[Root]) -> bool {
+     // Sets are interned sorted.
+@@ -460,10 +498,23 @@ pub fn domain(
+             if c != class {
+                 return Err(not_implemented(Feature::HandleAsPointer));
+             }
+-            if !matches!(class, HandleClass::Texture | HandleClass::Sampler) || !heap_roots(roots) {
++            if !matches!(class, HandleClass::Texture | HandleClass::Sampler) {
+                 return Err(refused(Abc::StaticAndHeap));
+             }
+-            return Ok(Domain::Heap);
++            if heap_roots(roots) {
++                return Ok(Domain::Heap);
++            }
++            let mut placed = Placed::default();
++            let r = walk_roots(e, mp, (v, roots), class, &mut placed, m);
++            let out = r.map(|()| {
++                let statics: Vec<Candidate> = placed.set.iter().copied().collect();
++                Domain::Mixed {
++                    statics,
++                    heap: true,
++                }
++            });
++            m.release(placed.charged);
++            return out;
+         }
+     }
+     candidates(e, mp, v, class, m).map(Domain::Static)
+@@ -483,15 +534,29 @@ pub fn heap_handle(mp: &MemoryPlan, v: Value) -> Option<HandleClass> {
+     }
+ }
+ 
+-/// Whether `v` is a heap texture handle (the value of an instruction).
++/// Whether `v` is a texture handle with a heap form (pure heap or mixed).
+ fn is_heap(mp: &MemoryPlan, v: Value) -> bool {
+     matches!(
+         (v, mp.repr(v)),
+         (Value::Inst(_), Some(Repr::Handle { class: HandleClass::Texture, cands }))
+-            if heap_roots(mp.roots(cands))
++            if mp.roots(cands).binary_search(&Root::Dynamic).is_ok()
+     )
+ }
+ 
++/// Whether `v` is a handle with static roots alone (no dynamic root), merged with heap
++/// handles in a mixed handle.
++fn is_static_handle(mp: &MemoryPlan, v: Value) -> bool {
++    match v {
++        Value::Arg(_) | Value::Const(_) => true,
++        Value::Inst(_) => match mp.repr(v) {
++            Some(Repr::Handle { cands, .. }) => {
++                mp.roots(cands).binary_search(&Root::Dynamic).is_err()
++            }
++            _ => false,
++        },
++    }
++}
++
+ /// Whether `v` is a null handle: a null, `undef`, or `poison` pointer constant, or a handle whose
+ /// only root is null (`get_null_texture`).
+ fn is_null_handle(e: &Entry, mp: &MemoryPlan, v: Value) -> bool {
+@@ -1546,6 +1611,10 @@ impl Working {
+         if is_null_handle(e, mp, v) {
+             return Ok(());
+         }
++        // A static handle merged with heap handles in a mixed handle contributes no heap load.
++        if is_static_handle(mp, v) {
++            return Ok(());
++        }
+         Err(refused(Abc::HandleDefinition))
+     }
+ }
+diff --git a/crates/metal2vulkan/src/spirv/ids.rs b/crates/metal2vulkan/src/spirv/ids.rs
+index af5b828e2800b3729e89ed7ffff8c417033fced0..953a75dfd8c1977fcd276ea071f10103ae31fa90 100644
+--- a/crates/metal2vulkan/src/spirv/ids.rs
++++ b/crates/metal2vulkan/src/spirv/ids.rs
+@@ -80,4 +80,6 @@ pub enum DemoteTy {
+     ArenaOffset,
+     /// A handle-table index `u32`.
+     HandleIndex,
++    /// A mixed static/heap handle `uvec2`: `(payload, tag)`.
++    MixedHandle,
+ }
+diff --git a/crates/metal2vulkan/src/tests/engine_argument_buffer_causes.rs b/crates/metal2vulkan/src/tests/engine_argument_buffer_causes.rs
+index 1de5cf8cc640dd00969f330caeb1b14d150caafb..a31bb675a4b388d657778007fcfb82341a1bfc5d 100644
+--- a/crates/metal2vulkan/src/tests/engine_argument_buffer_causes.rs
++++ b/crates/metal2vulkan/src/tests/engine_argument_buffer_causes.rs
+@@ -33,10 +33,10 @@ use crate::device::{Device, DeviceDescription, VkFeature};
+ use crate::error::{ArgumentBufferCause, Error, Feature, Needs};
+ use crate::library::{FunctionConstantValue, FunctionConstantValues};
+ use crate::metal::DataType;
+-use crate::pipeline::compile::{compile_bitcode, EntryRef};
++use crate::pipeline::compile::{EntryRef, compile_bitcode};
+ use crate::pipeline::lower_inputs::LoweringInputs;
+ use crate::pipeline::testing::{
+-    compile, engine_dir, link_and_validate, llvm_assemble, meter, profile, AssembleError,
++    AssembleError, compile, engine_dir, link_and_validate, llvm_assemble, meter, profile,
+ };
+ 
+ use super::engine_layoutless_handles::image_accesses;
+@@ -311,10 +311,16 @@ fn cause_of(e: &Error) -> Option<String> {
+ 
+ /// The causes no IR is known to reach through provenance and access, each with why it has no input.
+ /// An input that reaches one belongs among the inputs below, and the cause leaves this list.
+-const UNREACHED: [(ArgumentBufferCause, &str); 1] = [(
+-    ArgumentBufferCause::HandleDefinition,
+-    "no IR known to reach it through provenance and access",
+-)];
++const UNREACHED: [(ArgumentBufferCause, &str); 2] = [
++    (
++        ArgumentBufferCause::HandleDefinition,
++        "no IR known to reach it through provenance and access",
++    ),
++    (
++        ArgumentBufferCause::StaticAndHeap,
++        "mixed static/heap handles now lower",
++    ),
++];
+ 
+ /// Each structure's input reaches its cause, no input reaches a cause of [`UNREACHED`], and the
+ /// device's lack of a heap array's features is that cause on each device that lacks one (at least
+@@ -332,7 +338,7 @@ fn each_argument_buffer_refusal_names_its_cause() {
+     let m3: DeviceProfile = profile("moltenvk-m3").expect("profile");
+     let has_scene = FunctionConstantValues::defaults()
+         .with_index(0, FunctionConstantValue::new(DataType::Bool, [1u8]));
+-    let gmm_textures = compile_bitcode(
++    if let Err(e) = compile_bitcode(
+         &gmm,
+         EntryRef::Name("gmm_textures"),
+         &has_scene,
+@@ -340,16 +346,14 @@ fn each_argument_buffer_refusal_names_its_cause() {
+         &LoweringInputs::new(),
+         &mut meter(),
+         SPIRV_WORDS,
+-    )
+-    .map(|_| ());
+-    let mut outcomes: Vec<(&str, &str, Result<(), Error>)> = vec![
+-        ("StaticAndHeap", "gmm_textures", gmm_textures),
+-        (
+-            "NoLayout",
+-            "k_no_layout",
+-            compile(&no_layout, "k_no_layout", &m3).map(|_| ()),
+-        ),
+-    ];
++    ) {
++        panic!("gmm_textures has_scene true compiles: {e}");
++    }
++    let mut outcomes: Vec<(&str, &str, Result<(), Error>)> = vec![(
++        "NoLayout",
++        "k_no_layout",
++        compile(&no_layout, "k_no_layout", &m3).map(|_| ()),
++    )];
+     for (cause, entry) in [
+         ("HeapSamplerOnSlotTexture", "k_slot_heap_sampler"),
+         ("MemberKind", "k_member_kind"),
+diff --git a/crates/metal2vulkan/src/tests/engine_gated_members_merged.rs b/crates/metal2vulkan/src/tests/engine_gated_members_merged.rs
+index 0328e5451013c7dc276b4397fbc8815cb582d6e7..87a0a65035d54d685d28b1d88f4f612a2a06ac6e 100644
+--- a/crates/metal2vulkan/src/tests/engine_gated_members_merged.rs
++++ b/crates/metal2vulkan/src/tests/engine_gated_members_merged.rs
+@@ -35,14 +35,14 @@ use crate::budget::SPIRV_WORDS;
+ use crate::device::profile::DeviceProfile;
+ use crate::library::{FunctionConstantValue, FunctionConstantValues};
+ use crate::metal::DataType;
+-use crate::pipeline::compile::{compile_bitcode, EntryRef};
++use crate::pipeline::compile::{EntryRef, compile_bitcode};
+ use crate::pipeline::lower_inputs::LoweringInputs;
+ use crate::pipeline::sym::{ResourceKind, ResourceSlot, Stage};
+ use crate::pipeline::testing::{
+-    engine_dir, link_and_validate, llvm_assemble, meter, profile, typed_module_specialized,
+-    AssembleError, Scratch,
++    AssembleError, Scratch, engine_dir, link_and_validate, llvm_assemble, meter, profile,
++    typed_module_specialized,
+ };
+-use crate::spirv::interp::{run, Buffer, Config, Order, Resources};
++use crate::spirv::interp::{Buffer, Config, Order, Resources, run};
+ use crate::spirv::testing::committed_profiles;
+ 
+ const STEM: &str = "gmm_gated_members_merged";
+@@ -197,6 +197,7 @@ fn gated_off_members_merged_with_present_ones_compile_on_every_profile() {
+             ("gmm_pointers", false),
+             ("gmm_pointers", true),
+             ("gmm_textures", false),
++            ("gmm_textures", true),
+             ("gmm_samplers", false),
+             ("gmm_samplers", true),
+         ] {
+@@ -214,46 +215,25 @@ fn gated_off_members_merged_with_present_ones_compile_on_every_profile() {
+ }
+ 
+ /// With `has_scene` true, `gmm_textures`'s `c` merges the bound texture `plain`, a static
+-/// candidate, with a texture member of `scene`, a heap handle: `memory::handles::domain` takes a
+-/// handle of the one domain or the other, so the first use of `c`, its `is_null_texture`
+-/// (instruction 23 of block 0), is refused as `ArgumentBufferTextures`, not implemented, on every
+-/// committed profile. The uses of `a` (a member of either argument buffer) and of `b` (either
+-/// member of `scene`) before it are taken.
++/// candidate, with a texture member of `scene`, a heap handle: the mixed handle lowers on every
++/// committed profile and validates.
+ #[test]
+-fn a_bound_texture_merged_with_an_argument_buffers_texture_is_refused_at_its_use() {
++fn a_bound_texture_merged_with_an_argument_buffers_texture_compiles() {
+     let Some(bc) = assemble() else {
+         return;
+     };
++    let mut failed = Vec::new();
+     for (stem, p) in committed_profiles().expect("profiles") {
+-        let Err(e) = compile(&bc, "gmm_textures", true, &p) else {
+-            panic!("{stem}: gmm_textures, has_scene true: compiled");
+-        };
+-        eprintln!("{stem}: gmm_textures, has_scene true: {e}");
+-        let crate::error::Error::Unsupported(u) = &e else {
+-            panic!("{stem}: {e}");
+-        };
+-        assert_eq!(
+-            (&u.feature, &u.needs),
+-            (
+-                &crate::error::Feature::ArgumentBufferTextures,
+-                &crate::error::Needs::NotImplemented
+-            ),
+-            "{stem}: {e}"
+-        );
+-        assert_eq!(
+-            u.symbol.as_ref().map(|s| s.to_string()).as_deref(),
+-            Some("air.is_null_texture_2d"),
+-            "{stem}: {e}"
+-        );
+-        assert_eq!(
+-            u.location
+-                .as_ref()
+-                .and_then(|l| l.in_function())
+-                .map(|(_, b, i)| (b, i)),
+-            Some((Some(0), Some(23))),
+-            "{stem}: {e}"
+-        );
++        let outcome = compile(&bc, "gmm_textures", true, &p)
++            .map_err(|e| e.to_string())
++            .and_then(|a| link_and_validate(&a, &p).map(|_| ()));
++        let line = format!("{stem}: gmm_textures, has_scene true: {outcome:?}");
++        eprintln!("{line}");
++        if outcome.is_err() {
++            failed.push(line);
++        }
+     }
++    assert!(failed.is_empty(), "{}", failed.join("\n"));
+ }
+ 
+ /// The address `bind` gives the `Detail` that `fallback`'s nested member points at: outside
