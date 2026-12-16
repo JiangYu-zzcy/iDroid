@@ -455,7 +455,8 @@ public final class MainActivity extends Activity {
             case KeyEvent.KEYCODE_VOLUME_DOWN:
                 if (watch) { usage = 0; break; }  // the Digital Crown, below
                 if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
-                    volumeKey(e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP, e.getAction() == KeyEvent.ACTION_DOWN);
+                    volumeKeys.handle(e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP,
+                            e.getAction() == KeyEvent.ACTION_DOWN, e.isCanceled(), !mac);
                 return true;
             // A headset's or keyboard's media keys: the consumer page's, as an iPhone's accessories send them.
             case KeyEvent.KEYCODE_HEADSETHOOK:
@@ -735,6 +736,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         resumed = false;
         returnKey.cancel();
+        volumeKeys.cancel();
         if (bootHelp != null) bootHelp.hide();
         if (performance != null) performance.stop();
         View decor = getWindow().peekDecorView();
@@ -745,36 +747,16 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
 
-    // The volume keys are the iPhone's. Both held together are its screenshot: the side button
-    // with volume up (this device's power key is Android's, which no app is given). As the
-    // second goes down, iOS has volume down let go (with volume up and the side button it would
-    // be the emergency slider) and the side button pressed; as either comes up, the side button
-    // and volume up are let go, and nothing more is sent until both are up.
-    private boolean volUpHeld, volDownHeld, chord, iosVolUp, iosVolDown;
-
-    private void volumeKey(boolean up, boolean down) {
-        if (up) volUpHeld = down; else volDownHeld = down;
-        if (chord) {
-            if (!down && iosVolUp) {
-                link.key(PanelLink.USAGE_POWER, false);
-                link.key(PanelLink.USAGE_VOLUME_UP, false);
-                iosVolUp = false;
-            }
-            if (!volUpHeld && !volDownHeld) chord = false;
-            return;
+    private final VolumeKeys volumeKeys = new VolumeKeys() {
+        @Override void delay(boolean start) {
+            if (start) volumeHandler.postDelayed(this, CHORD_MS);
+            else volumeHandler.removeCallbacks(this);
         }
-        if (down && volUpHeld && volDownHeld) {
-            chord = true;
-            if (iosVolDown) link.key(PanelLink.USAGE_VOLUME_DOWN, false);
-            iosVolDown = false;
-            if (!iosVolUp) link.key(PanelLink.USAGE_VOLUME_UP, true);
-            iosVolUp = true;
-            link.key(PanelLink.USAGE_POWER, true);
-            return;
+        @Override void key(int usage, boolean down) { link.key(usage, down); }
+        @Override void pair(int first, boolean firstDown, int second, boolean secondDown) {
+            link.keyPair(PanelLink.PAGE_CONSUMER, first, firstDown, second, secondDown);
         }
-        link.key(up ? PanelLink.USAGE_VOLUME_UP : PanelLink.USAGE_VOLUME_DOWN, down);
-        if (up) iosVolUp = down; else iosVolDown = down;
-    }
+    };
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
@@ -793,6 +775,7 @@ public final class MainActivity extends Activity {
             applyImmersiveMode();
         } else {
             returnKey.cancel();
+            volumeKeys.cancel();
             if (macControls != null) scheduleKeyRelease();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
         }
@@ -1077,6 +1060,7 @@ public final class MainActivity extends Activity {
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);
         if (macControls != null) macControls.releaseAllKeys();
+        volumeKeys.cancel();
         if (motionLink != null) { motionLink.release(); motionLink = null; }
         LocationLink.stop(this);
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
@@ -1094,7 +1078,6 @@ public final class MainActivity extends Activity {
         if (homeReady != null) homeReady.stop();
         if (macExternal != null) macExternal.stop();
         link = new PanelLink(panel, this);
-        volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
         panel.setLink(link);
         BridgeServer.setLink(link);
         super.onStop();

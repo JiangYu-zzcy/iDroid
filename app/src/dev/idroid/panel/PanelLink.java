@@ -44,7 +44,7 @@ final class PanelLink {
     static final int PAGE_KEYBOARD = 0x07, PAGE_CONSUMER = 0x0C;
     static final int USAGE_RETURN = 0x28;  // Keyboard Return (Enter)
     /** HID consumer page usages of the phone's buttons. */
-    static final int USAGE_POWER = 0x30, USAGE_VOLUME_UP = 0xE9, USAGE_VOLUME_DOWN = 0xEA;
+    static final int USAGE_POWER = VolumeKeys.POWER;
     /** A watch's Digital Crown, pressed (a phone's Home button). */
     static final int USAGE_HOME = 0x40;
     // Media keys of the consumer page (HID Usage Tables, 15).
@@ -218,11 +218,15 @@ final class PanelLink {
     }
 
     // One outbox entry: a reconnect or batch boundary must not split the two key records.
-    void tapReturn() {
+    void keyPair(int page, int first, boolean firstDown, int second, boolean secondDown) {
         ByteBuffer pair = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
-        pair.putInt(KEY).putInt(PAGE_KEYBOARD).putInt(USAGE_RETURN).putInt(1).putInt(0);
-        pair.putInt(KEY).putInt(PAGE_KEYBOARD).putInt(USAGE_RETURN).putInt(0).putInt(0);
+        pair.putInt(KEY).putInt(page).putInt(first).putInt(firstDown ? 1 : 0).putInt(0);
+        pair.putInt(KEY).putInt(page).putInt(second).putInt(secondDown ? 1 : 0).putInt(0);
         send(pair);
+    }
+
+    void tapReturn() {
+        keyPair(PAGE_KEYBOARD, USAGE_RETURN, true, USAGE_RETURN, false);
     }
 
     /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
