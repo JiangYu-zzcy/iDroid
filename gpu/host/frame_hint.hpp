@@ -89,8 +89,7 @@ class FrameHint {
       return ThreadKind::kFrame;
     if (strncmp(comm, "rvg-control", 11) == 0 || strncmp(comm, "rvg-refresh", 11) == 0 ||
         strncmp(comm, "rvg-ring0-", 10) == 0 || matches_worker("rvg-queue", 9) ||
-        matches_worker("rvg-lane", 8) || matches_worker("rvg-helper", 10) ||
-        strncmp(comm, "rvg-surfaces-", 13) == 0)
+        matches_worker("rvg-lane", 8) || strncmp(comm, "rvg-surfaces-", 13) == 0)
       return ThreadKind::kVgpu;
     if (strncmp(comm, "reims-vgpu", 10) == 0 || strncmp(comm, "rvg-", 4) == 0)
       return ThreadKind::kLibrary;

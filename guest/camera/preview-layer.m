@@ -17,36 +17,20 @@ extern OSStatus BWCMSampleBufferCreateCopyWithNewPixelBuffer(
   size_t _width, _height;
   vImage_YpCbCrToARGB _fullInfo;
   BOOL _fullReady;
-  vImage_YpCbCrToARGB _videoInfo;
-  BOOL _videoReady;
 }
 - (CMSampleBufferRef)copyPreview:(CMSampleBufferRef)sample image:(CVPixelBufferRef)source;
 @end
 
-// Full-range and video-range NV12 (the Camera2 provider's 420f/420v streams) converted with
-// Accelerate's SIMD vImage code: this runs on the guest CPU every preview frame, so
-// replacing the VideoToolbox pixel transfer with the vectorized path cuts its cost. Other
-// layouts still use VTPixelTransferSession below.
+// Full-range NV12 (the Camera2 provider's 420f stream) converted with Accelerate's
+// SIMD vImage code: this runs on the guest CPU every preview frame, so replacing the
+// VideoToolbox pixel transfer with the vectorized path cuts its cost. Video-range and
+// other layouts still use VTPixelTransferSession below.
 static bool preview_vimage_nv12(CVPixelBufferRef source, CVPixelBufferRef image,
-                                vImage_YpCbCrToARGB *fullInfo, BOOL *fullReady,
-                                vImage_YpCbCrToARGB *videoInfo, BOOL *videoReady) {
-  OSType type = CVPixelBufferGetPixelFormatType(source);
-  bool full;
-  if (type == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) full = true;
-  else if (type == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) full = false;
-  else return false;
-  if (CVPixelBufferGetPlaneCount(source) != 2) return false;
-  vImage_YpCbCrToARGB *info = full ? fullInfo : videoInfo;
-  BOOL *ready = full ? fullReady : videoReady;
+                                vImage_YpCbCrToARGB *info, BOOL *ready) {
+  if (CVPixelBufferGetPixelFormatType(source) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+      CVPixelBufferGetPlaneCount(source) != 2) return false;
   if (!*ready) {
-    vImage_YpCbCrPixelRange range;
-    if (full) {
-      vImage_YpCbCrPixelRange r = {0, 128, 255, 255, 255, 1, 255, 0};
-      range = r;
-    } else {
-      vImage_YpCbCrPixelRange r = {16, 128, 235, 240, 235, 16, 240, 16};
-      range = r;
-    }
+    vImage_YpCbCrPixelRange range = {0, 128, 255, 255, 255, 1, 255, 0};
     if (vImageConvert_YpCbCrToARGB_GenerateConversion(kvImage_YpCbCrToARGBMatrix_ITU_R_601_4,
             &range, info, kvImage420Yp8_CbCr8, kvImageARGB8888, kvImageNoFlags) != kvImageNoError)
       return false;
@@ -92,8 +76,7 @@ static bool preview_vimage_nv12(CVPixelBufferRef source, CVPixelBufferRef image,
   CVPixelBufferRef image = NULL;
   if (CVPixelBufferPoolCreatePixelBuffer(NULL, _pool, &image)) return NULL;
   CMSampleBufferRef copy = NULL;
-  bool converted = preview_vimage_nv12(source, image, &_fullInfo, &_fullReady,
-                                       &_videoInfo, &_videoReady);
+  bool converted = preview_vimage_nv12(source, image, &_fullInfo, &_fullReady);
   if (converted || !VTPixelTransferSessionTransferImage(_transfer, source, image))
     BWCMSampleBufferCreateCopyWithNewPixelBuffer(sample, image, &_format, &copy);
   CVPixelBufferRelease(image);

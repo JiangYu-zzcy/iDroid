@@ -73,10 +73,6 @@ struct StreamState {
   NSArray *videoOutputs; /* advertised FigCaptureStream output names (immutable) */
   bool hasStillOutput;
   int width, height;
-  /* The preview outputs' buffer size: the sensor's aspect, no larger than 1080p. The full
-     sensor size is for still capture only, so preview frames are not scaled up to a 12 MP
-     buffer and converted per frame (the rear camera's preview cost). */
-  int previewWidth, previewHeight;
   bool front;
   /* The kernel device the stream opens (its byte to the app: 5 back, 6 ultra wide, 7 front),
      the Fig port type and the profile's uniqueName (fwprep's iDroidStream, iDroidPortType). */
@@ -119,22 +115,6 @@ static int output_kind(NSString *name) {
   if ([name caseInsensitiveCompare:@"Movie"] == NSOrderedSame) return CAMERA_OUTPUT_MOVIE;
   if (output_is_depth(name)) return CAMERA_OUTPUT_DEPTH;
   return CAMERA_OUTPUT_PREVIEW;
-}
-
-// Largest even size with the sensor's aspect ratio whose short side is at most 1080 and long
-// side at most 1920: 1440x1080 for a 4:3 12 MP rear camera, 1920x1080 for a 16:9 one.
-static void preview_dimensions(int w, int h, int *pw, int *ph) {
-  if (w <= 0 || h <= 0) { *pw = 1280; *ph = 720; return; }
-  double scale = 1.0;
-  int longSide = w > h ? w : h, shortSide = w > h ? h : w;
-  if (shortSide > 1080) scale = 1080.0 / shortSide;
-  if (longSide * scale > 1920) scale = 1920.0 / longSide;
-  int rw = (int)(w * scale + 0.5) & ~1;
-  int rh = (int)(h * scale + 0.5) & ~1;
-  if (rw < 2) rw = 2;
-  if (rh < 2) rh = 2;
-  *pw = rw;
-  *ph = rh;
 }
 
 static uint64_t torch_now_ns(void) {
@@ -361,28 +341,19 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   struct StreamState *state = CMBaseObjectGetDerivedStorage(o);
   enum { minFrameRate = 15, maxFrameRate = 30 };
   NSDictionary *empty = [NSDictionary dictionary];
-  NSDictionary *previewConfiguration =
-      @{@"Width" : @(state->previewWidth),
-        @"Height" : @(state->previewHeight),
-        @"PixelFormat" : @0x34323076};
-  NSDictionary *stillConfiguration =
+  NSDictionary *configuration =
       @{@"Width" : @(state->width),
         @"Height" : @(state->height),
         @"PixelFormat" : @0x34323076};
   NSDictionary *depthConfiguration =
-      @{@"Width" : @(state->previewWidth),
-        @"Height" : @(state->previewHeight),
+      @{@"Width" : @(state->width),
+        @"Height" : @(state->height),
         @"PixelFormat" : @(IDROID_PIXEL_FORMAT_DEPTH16)};
   NSMutableDictionary *colorInfo = [NSMutableDictionary dictionary];
   NSMutableDictionary *configurations = [NSMutableDictionary dictionary];
   for (NSString *name in state->videoOutputs) {
     colorInfo[name] = empty;
-    if (output_is_depth(name))
-      configurations[name] = depthConfiguration;
-    else if ([name isEqualToString:@"StillImage"])
-      configurations[name] = stillConfiguration;
-    else
-      configurations[name] = previewConfiguration;
+    configurations[name] = output_is_depth(name) ? depthConfiguration : configuration;
   }
   NSDictionary *values = @{
     @"VideoOutputsColorInfo" : colorInfo,
@@ -437,31 +408,20 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   if (CFEqual(k, CFSTR("SupportedFormatsArray"))) {
     CMFormatDescriptionRef fmt = NULL;
     CMVideoFormatDescriptionCreate(NULL, 0x34323076, state->width, state->height, NULL, &fmt);
-    NSDictionary *previewOutput = @{
-      @"NativeWidth" : @(state->previewWidth),
-      @"NativeHeight" : @(state->previewHeight),
-      @"SupportedPixelFormats" : @[ @0x34323076, @0x34323066 ]
-    };
-    NSDictionary *stillOutput = @{
+    NSDictionary *output = @{
       @"NativeWidth" : @(state->width),
       @"NativeHeight" : @(state->height),
       @"SupportedPixelFormats" : @[ @0x34323076, @0x34323066 ]
     };
     NSDictionary *depthOutput = @{
-      @"NativeWidth" : @(state->previewWidth),
-      @"NativeHeight" : @(state->previewHeight),
+      @"NativeWidth" : @(state->width),
+      @"NativeHeight" : @(state->height),
       @"SupportedPixelFormats" :
           @[ @(IDROID_PIXEL_FORMAT_DEPTH16), @(IDROID_PIXEL_FORMAT_DEPTH32) ]
     };
     NSMutableDictionary *supportedOutputs = [NSMutableDictionary dictionary];
-    for (NSString *name in state->videoOutputs) {
-      if (output_is_depth(name))
-        supportedOutputs[name] = depthOutput;
-      else if ([name isEqualToString:@"StillImage"])
-        supportedOutputs[name] = stillOutput;
-      else
-        supportedOutputs[name] = previewOutput;
-    }
+    for (NSString *name in state->videoOutputs)
+      supportedOutputs[name] = output_is_depth(name) ? depthOutput : output;
     if (fmt) {
       *out = CFRetain((CFTypeRef) @[ @{
         @"SupportedOutputs" : supportedOutputs,
@@ -975,7 +935,6 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     state->lockInit = true;
     state->width = [format[@"SensorWidth"] intValue];
     state->height = [format[@"SensorHeight"] intValue];
-    preview_dimensions(state->width, state->height, &state->previewWidth, &state->previewHeight);
     state->front = front;
     state->device = path;
     state->port = CFRetain((CFStringRef)port);
