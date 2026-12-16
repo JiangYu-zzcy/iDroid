@@ -86,7 +86,6 @@ static float g_rate_set;  // what the layer was last told
 static ASurfaceControl* g_cursor_control;
 static AHardwareBuffer* g_cursor_buffer;
 static uint32_t g_cursor_img_w, g_cursor_img_h;
-static int g_cursor_has_buffer;
 static int32_t g_cursor_x, g_cursor_y, g_cursor_w, g_cursor_h;
 static uint32_t g_cursor_panel_w, g_cursor_panel_h;
 static int g_cursor_visible;
@@ -469,8 +468,7 @@ static int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
 static void set_cursor_state(ASurfaceTransaction* t) {
   if (!g_cursor_control) return;
   const int can_show = g_layer && g_shown && g_on_screen && g_alpha > 0 &&
-                       g_cursor_has_buffer && g_cursor_visible &&
-                       g_width > 0 && g_height > 0 &&
+                       g_cursor_visible && g_width > 0 && g_height > 0 &&
                        g_cursor_panel_w > 0 && g_cursor_panel_h > 0 &&
                        g_cursor_w > 0 && g_cursor_h > 0 &&
                        g_cursor_img_w > 0 && g_cursor_img_h > 0;
@@ -518,6 +516,21 @@ static void set_cursor_state(ASurfaceTransaction* t) {
   ASurfaceTransaction_setZOrder(t, g_cursor_control, 2);
   ASurfaceTransaction_setVisibility(t, g_cursor_control, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
   ASurfaceTransaction_setBufferAlpha(t, g_cursor_control, g_alpha);
+}
+
+// Called on a new layer or a new image (g_lock held). Until there is a cursor
+// image, leave the cursor out of the panel's per-frame transactions entirely.
+static void attach_cursor_image(void) {
+  if (!g_layer || !g_parent || !g_cursor_buffer) return;
+  if (!g_cursor_control) g_cursor_control = ASurfaceControl_create(g_parent, "iDroid cursor");
+  if (!g_cursor_control) return;
+  ASurfaceTransaction* t = ASurfaceTransaction_create();
+  ASurfaceTransaction_setBuffer(t, g_cursor_control, g_cursor_buffer, -1);
+  ASurfaceTransaction_setBufferTransparency(t, g_cursor_control,
+                                            ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT);
+  set_cursor_state(t);
+  ASurfaceTransaction_apply(t);
+  ASurfaceTransaction_delete(t);
 }
 
 // Shows or hides the layer, and how much (g_lock held, g_layer there).
@@ -965,19 +978,10 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
         g_layer = calloc(1, sizeof *g_layer);
         g_layer->control = control;
         g_layer->holds = 1;
-        g_cursor_control = ASurfaceControl_create(new_parent, "iDroid cursor");
-        if (g_cursor_control && g_cursor_has_buffer && g_cursor_buffer) {
-          ASurfaceTransaction* ct = ASurfaceTransaction_create();
-          ASurfaceTransaction_setBuffer(ct, g_cursor_control, g_cursor_buffer, -1);
-          ASurfaceTransaction_setBufferTransparency(ct, g_cursor_control,
-                                                    ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT);
-          set_cursor_state(ct);
-          ASurfaceTransaction_apply(ct);
-          ASurfaceTransaction_delete(ct);
-        }
         g_parent = new_parent;
         g_window = new_window;
         g_parent_owned = new_owned;
+        attach_cursor_image();
         if (new_owned) {
           ASurfaceTransaction* t = ASurfaceTransaction_create();
           ASurfaceTransaction_setVisibility(t, g_parent, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
@@ -1160,16 +1164,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setCursorImage(
   g_cursor_buffer = buf;
   g_cursor_img_w = (uint32_t)width;
   g_cursor_img_h = (uint32_t)height;
-  g_cursor_has_buffer = 1;
-  if (g_cursor_control) {
-    ASurfaceTransaction* t = ASurfaceTransaction_create();
-    ASurfaceTransaction_setBuffer(t, g_cursor_control, buf, -1);
-    ASurfaceTransaction_setBufferTransparency(t, g_cursor_control,
-                                              ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT);
-    set_cursor_state(t);
-    ASurfaceTransaction_apply(t);
-    ASurfaceTransaction_delete(t);
-  }
+  attach_cursor_image();
   pthread_mutex_unlock(&g_lock);
 }
 

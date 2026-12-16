@@ -219,13 +219,16 @@ public final class IosFiles extends DocumentsProvider {
     private void addDocument(MatrixCursor c, String id, File f) {
         int flags = 0;
         boolean top = id.endsWith(":");
-        if (f.isDirectory()) {
+        boolean directory = f.isDirectory();
+        if (directory) {
             if (f.canWrite()) flags |= Document.FLAG_DIR_SUPPORTS_CREATE;
         } else if (f.canWrite()) {
             flags |= Document.FLAG_SUPPORTS_WRITE;
         }
-        if (mime(f).startsWith("image/")) flags |= Document.FLAG_SUPPORTS_THUMBNAIL;
-        if (!top && f.getParentFile() != null && f.getParentFile().canWrite())
+        String type = mime(f, directory);
+        if (type.startsWith("image/")) flags |= Document.FLAG_SUPPORTS_THUMBNAIL;
+        File parent = top ? null : f.getParentFile();
+        if (parent != null && parent.canWrite())
             flags |= Document.FLAG_SUPPORTS_DELETE | Document.FLAG_SUPPORTS_RENAME;
         MatrixCursor.RowBuilder row = c.newRow();
         row.add(Document.COLUMN_DOCUMENT_ID, id);
@@ -233,14 +236,14 @@ public final class IosFiles extends DocumentsProvider {
         Device d = top ? device(root) : null;
         row.add(Document.COLUMN_DISPLAY_NAME, top ? (d != null ? d : Device.PHONE).words(getContext().getString(
                 root.endsWith("." + FILES) ? R.string.files_root_files : R.string.files_root_mobile)).toString() : f.getName());
-        row.add(Document.COLUMN_MIME_TYPE, mime(f));
-        row.add(Document.COLUMN_SIZE, f.isDirectory() ? null : f.length());
+        row.add(Document.COLUMN_MIME_TYPE, type);
+        row.add(Document.COLUMN_SIZE, directory ? null : f.length());
         row.add(Document.COLUMN_LAST_MODIFIED, f.lastModified());
         row.add(Document.COLUMN_FLAGS, flags);
     }
 
-    private static String mime(File f) {
-        if (f.isDirectory()) return Document.MIME_TYPE_DIR;
+    private static String mime(File f, boolean directory) {
+        if (directory) return Document.MIME_TYPE_DIR;
         String name = f.getName();
         int dot = name.lastIndexOf('.');
         if (dot > 0) {
@@ -252,7 +255,8 @@ public final class IosFiles extends DocumentsProvider {
 
     @Override
     public String getDocumentType(String id) throws FileNotFoundException {
-        return mime(file(id));
+        File f = file(id);
+        return mime(f, f.isDirectory());
     }
 
     @Override

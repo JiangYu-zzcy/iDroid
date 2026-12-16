@@ -56,10 +56,11 @@ final class BundleAssets {
                 ensureDirModes(parent, to, verifiedDirs, chmod);
                 byte[] bytes;
                 try (InputStream in = apk.getInputStream(e)) {
-                    bytes = readAll(in);
+                    bytes = readAll(in, e.getSize());
                 }
                 int mode = (executableFiles || isMachO(bytes)) ? 0755 : 0644;
-                if (f.exists() && f.length() == bytes.length && Arrays.equals(bytes, readAll(f))) {
+                if (f.exists() && f.length() == bytes.length
+                        && Arrays.equals(bytes, readAll(f, bytes.length))) {
                     chmod.chmod(f, mode);
                     continue;
                 }
@@ -104,16 +105,31 @@ final class BundleAssets {
                 || m == 0xCAFEBABE || m == 0xBEBAFECA;
     }
 
-    private static byte[] readAll(InputStream in) throws IOException {
+    // A stamp miss compares multi-megabyte graphics files. Read straight into the
+    // result when the size is right, but never require the hint to match or reserve
+    // more than 8 MiB up front. A larger or growing file takes the old slow path.
+    private static byte[] readAll(InputStream in, long size) throws IOException {
         ByteArrayOutputStream all = new ByteArrayOutputStream();
+        if (size >= 0 && size <= (8 << 20)) {
+            byte[] bytes = new byte[(int) size];
+            for (int off = 0; off < bytes.length; ) {
+                int n = in.read(bytes, off, bytes.length - off);
+                if (n <= 0) return Arrays.copyOf(bytes, off);
+                off += n;
+            }
+            int extra = in.read();
+            if (extra < 0) return bytes;
+            all.write(bytes);
+            all.write(extra);
+        }
         byte[] buf = new byte[65536];
         for (int n; (n = in.read(buf)) > 0; ) all.write(buf, 0, n);
         return all.toByteArray();
     }
 
-    private static byte[] readAll(File f) throws IOException {
+    private static byte[] readAll(File f, int size) throws IOException {
         try (InputStream in = new FileInputStream(f)) {
-            return readAll(in);
+            return readAll(in, size);
         }
     }
 }
