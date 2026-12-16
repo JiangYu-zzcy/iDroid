@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import <Foundation/Foundation.h>
+#import <Accelerate/Accelerate.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <objc/runtime.h>
 
@@ -14,9 +15,43 @@ extern OSStatus BWCMSampleBufferCreateCopyWithNewPixelBuffer(
   CVPixelBufferPoolRef _pool;
   CMVideoFormatDescriptionRef _format;
   size_t _width, _height;
+  vImage_YpCbCrToARGB _fullInfo;
+  BOOL _fullReady;
 }
 - (CMSampleBufferRef)copyPreview:(CMSampleBufferRef)sample image:(CVPixelBufferRef)source;
 @end
+
+// Full-range NV12 (the Camera2 provider's 420f stream) converted with Accelerate's
+// SIMD vImage code: this runs on the guest CPU every preview frame, so replacing the
+// VideoToolbox pixel transfer with the vectorized path cuts its cost. Video-range and
+// other layouts still use VTPixelTransferSession below.
+static bool preview_vimage_nv12(CVPixelBufferRef source, CVPixelBufferRef image,
+                                vImage_YpCbCrToARGB *info, BOOL *ready) {
+  if (CVPixelBufferGetPixelFormatType(source) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+      CVPixelBufferGetPlaneCount(source) != 2) return false;
+  if (!*ready) {
+    vImage_YpCbCrPixelRange range = {0, 128, 255, 255, 255, 1, 255, 0};
+    if (vImageConvert_YpCbCrToARGB_GenerateConversion(kvImage_YpCbCrToARGBMatrix_ITU_R_601_4,
+            &range, info, kvImage420Yp8_CbCr8, kvImageARGB8888, kvImageNoFlags) != kvImageNoError)
+      return false;
+    *ready = YES;
+  }
+  if (CVPixelBufferLockBaseAddress(source, kCVPixelBufferLock_ReadOnly)) return false;
+  if (CVPixelBufferLockBaseAddress(image, 0)) { CVPixelBufferUnlockBaseAddress(source, kCVPixelBufferLock_ReadOnly); return false; }
+  vImage_Buffer yp = {CVPixelBufferGetBaseAddressOfPlane(source, 0),
+                      CVPixelBufferGetHeightOfPlane(source, 0), CVPixelBufferGetWidthOfPlane(source, 0),
+                      CVPixelBufferGetBytesPerRowOfPlane(source, 0)};
+  vImage_Buffer cbcr = {CVPixelBufferGetBaseAddressOfPlane(source, 1),
+                        CVPixelBufferGetHeightOfPlane(source, 1), CVPixelBufferGetWidthOfPlane(source, 1),
+                        CVPixelBufferGetBytesPerRowOfPlane(source, 1)};
+  vImage_Buffer out = {CVPixelBufferGetBaseAddress(image),
+                       CVPixelBufferGetHeight(image), CVPixelBufferGetWidth(image),
+                       CVPixelBufferGetBytesPerRow(image)};
+  vImage_Error err = vImageConvert_420Yp8_CbCr8ToARGB8888(&yp, &cbcr, &out, info, NULL, 255, kvImageNoFlags);
+  CVPixelBufferUnlockBaseAddress(image, 0);
+  CVPixelBufferUnlockBaseAddress(source, kCVPixelBufferLock_ReadOnly);
+  return err == kvImageNoError;
+}
 
 @implementation IDroidPreviewConverter
 - (CMSampleBufferRef)copyPreview:(CMSampleBufferRef)sample image:(CVPixelBufferRef)source {
@@ -38,7 +73,8 @@ extern OSStatus BWCMSampleBufferCreateCopyWithNewPixelBuffer(
   CVPixelBufferRef image = NULL;
   if (CVPixelBufferPoolCreatePixelBuffer(NULL, _pool, &image)) return NULL;
   CMSampleBufferRef copy = NULL;
-  if (!VTPixelTransferSessionTransferImage(_transfer, source, image))
+  bool converted = preview_vimage_nv12(source, image, &_fullInfo, &_fullReady);
+  if (converted || !VTPixelTransferSessionTransferImage(_transfer, source, image))
     BWCMSampleBufferCreateCopyWithNewPixelBuffer(sample, image, &_format, &copy);
   CVPixelBufferRelease(image);
   return copy;
