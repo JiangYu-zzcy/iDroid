@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -548,6 +549,21 @@ final class CameraLink implements Closeable {
         configureSession(client);
     }
 
+    /** Wire metadata record: kind 3, little-endian timestamp and length, then UTF-8 JSON. */
+    private static byte[] metadataFrame(int kind, long timestamp, int width, int height, int rotation) {
+        try {
+            JSONObject metadata = new JSONObject();
+            metadata.put("kind", kind).put("timestamp", timestamp)
+                    .put("width", width).put("height", height).put("rotation", rotation);
+            byte[] json = metadata.toString().getBytes(StandardCharsets.UTF_8);
+            ByteBuffer record = ByteBuffer.allocate(13 + json.length).order(ByteOrder.LITTLE_ENDIAN);
+            record.put((byte) 3).putLong(timestamp).putInt(json.length).put(json);
+            return record.array();
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
     private ImageReader makeReader(Client client, OutputStream out, Size size, int tag) {
         int width = size.getWidth(), height = size.getHeight(), rotation = copyRotation;
         int payload = 1 + Long.BYTES;
@@ -570,11 +586,14 @@ final class CameraLink implements Closeable {
             @Override public void onImageAvailable(ImageReader source) {
                 if (current != client || (source != reader && source != stillReader)) return;
                 if (sending && tag == 1) return;
+                byte[] meta = null;
+                long timestamp = 0;
                 try (Image image = tag == 1 ? source.acquireNextImage() : source.acquireLatestImage()) {
                     // Always drain preview buffers, even while the guest is busy consuming the last frame.
                     if (image == null || sending) return;
                     retries = errors = 0;
-                    header.putLong(1, image.getTimestamp());
+                    timestamp = image.getTimestamp();
+                    header.putLong(1, timestamp);
                     Image.Plane[] planes = image.getPlanes();
                     Image.Plane y = planes[0], u = planes[1], v = planes[2];
                     if (rotation == 0) {
@@ -600,11 +619,15 @@ final class CameraLink implements Closeable {
                             client.pendingPreviewShots--;
                         }
                     }
+                    meta = metadataFrame(frame[0], timestamp, width, height, rotation);
                 }
+                final byte[] metadata = meta;
                 sending = true;
                 sender.post(() -> {
-                    try { out.write(frame); }
-                    catch (IOException e) { disconnect(client.socket); }
+                    try {
+                        if (metadata != null) out.write(metadata);
+                        out.write(frame);
+                    } catch (IOException e) { disconnect(client.socket); }
                     handler.post(() -> {
                         sending = false;
                         if (tag == 1) onImageAvailable(source);

@@ -18,10 +18,34 @@ def check_stream(run_as, name, mode, shots):
                 if min(w, h) < 2 or (w | h) & 1 or w * h > 4096 * 3072:
                     raise ValueError(f"{name} announced invalid dimensions {w} × {h}")
             previews, previous, stills = 0, None, 0
-            for _ in range(80):
-                kind, timestamp = struct.unpack("<BQ", link.stdout.read(9))
+            for _ in range(200):
+                head = link.stdout.read(1)
+                if len(head) != 1:
+                    raise EOFError(f"{name} closed before a frame")
+                kind = head[0]
+                if kind == 3:
+                    header = link.stdout.read(12)
+                    if len(header) != 12:
+                        raise EOFError(f"{name} closed mid-metadata")
+                    _timestamp, length = struct.unpack("<QI", header)
+                    if len(link.stdout.read(length)) != length:
+                        raise EOFError(f"{name} closed mid-metadata")
+                    continue
+                if kind == 2:
+                    header = link.stdout.read(12)
+                    if len(header) != 12:
+                        raise EOFError(f"{name} closed mid-movie-header")
+                    w, h, _timestamp = struct.unpack("<HHQ", header)
+                    length = w * h * 3 // 2
+                    if len(link.stdout.read(length)) != length:
+                        raise EOFError(f"{name} closed mid-movie-frame")
+                    continue
                 if kind not in (0, 1):
                     raise ValueError(f"{name} sent unknown frame kind {kind}")
+                stamp = link.stdout.read(8)
+                if len(stamp) != 8:
+                    raise EOFError(f"{name} closed mid-frame-header")
+                timestamp = struct.unpack("<Q", stamp)[0]
                 w, h = (sw, sh) if kind else (pw, ph)
                 length = w * h * 3 // 2
                 if len(link.stdout.read(length)) != length:
