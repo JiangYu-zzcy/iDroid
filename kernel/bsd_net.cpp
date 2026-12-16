@@ -47,6 +47,7 @@
 namespace idroid { extern char g_exe_path[1024]; }
 
 namespace idroid::trap {
+bool net_route_fd(int fd);
 bool net_lo_reconnect(int fd);
 bool net_ctl_fd(int fd);
 Sys net_ctl_write(int fd, const void* buf, size_t len);
@@ -1422,7 +1423,12 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     return Sys::ok();
   }
   // A private loopback socket (lo_convert) has its socket-level options, time limits included.
-  if (domain != AF_INET && domain != AF_INET6 && !(domain == AF_UNIX && level == 0xffff && lo_bound_port(fd) >= 0)) {
+  // SO_TYPE describes the socket itself, even for local socket pairs.  Programs
+  // such as libuv use it to decide how those descriptors carry stdio.
+  const bool type_query = get && level == 0xffff && opt == 0x1008 && domain == AF_UNIX;
+  const bool route_type = type_query && net_route_fd(fd);
+  if (domain != AF_INET && domain != AF_INET6 &&
+      !(domain == AF_UNIX && level == 0xffff && lo_bound_port(fd) >= 0) && !type_query) {
     // Local socket pairs and inert control sockets have advisory options.
     if (get && a[3] && a[4]) {
       if (!vm::range_in_guest(a[4], sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
@@ -1658,6 +1664,14 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   }
   if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
   auto* len = gp<socklen_t>(a[4]);
+  if (route_type) {
+    if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
+    if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
+    int type = SOCK_RAW;
+    memcpy(gp<void>(a[3]), &type, sizeof type);
+    *len = sizeof type;
+    return Sys::ok();
+  }
   if (out_if || nosigpipe || policy || (level == SOL_SOCKET && opt == SO_ERROR)) {
     if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
     if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
