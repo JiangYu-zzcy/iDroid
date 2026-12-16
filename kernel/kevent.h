@@ -29,6 +29,16 @@ void socket_ready(int fd);
 void fd_duplicated(int from, int to);
 void fd_gone(int fd);
 void socket_connecting(int fd);
+// Reserve a dup2/dup3 destination across watch teardown and host replacement.
+class FdReplacement {
+ public:
+  explicit FdReplacement(int fd);
+  ~FdReplacement();
+  FdReplacement(const FdReplacement&) = delete;
+  FdReplacement& operator=(const FdReplacement&) = delete;
+ private:
+  int fd_;
+};
 // Before close or replacement: leave fd intact if moving an internal watch fails.
 int fd_closed(int fd);
 // The host file behind fd was replaced (dup3) while its knotes stay: registers the new one.
