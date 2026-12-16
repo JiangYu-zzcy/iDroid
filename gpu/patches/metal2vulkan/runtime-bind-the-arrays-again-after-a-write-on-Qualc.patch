@@ -280,7 +280,7 @@ index daa646a1e72a55a305dc1a665a00532b1f8bbd36..582a5f310d325015e21ff5c4a21641ba
 -        let adreno_two_subpasses = vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY;
 +        let qualcomm = vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY;
 +        let adreno_two_subpasses = qualcomm;
-+        let rebinds_arrays = qualcomm;
++        let rebinds_arrays = true; // also Turnip on Adreno: Liquid Glass shows stale bound sets
          let driver_id = vulkan12.driver_id.as_raw();
          if std::env::var_os("M2V_DUMP_SPIRV").is_some() {
              eprintln!(
