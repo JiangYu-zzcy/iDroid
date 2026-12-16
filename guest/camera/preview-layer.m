@@ -100,6 +100,9 @@ static bool preview_vimage_nv12(CVPixelBufferRef source, CVPixelBufferRef image,
 static void (*renderSample)(id, SEL, CMSampleBufferRef, id);
 static char converterKey;
 
+static long long renderLastNs;
+static long long renderSkipped;
+
 static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id input) {
   CMSampleBufferRef copy = NULL;
   CVPixelBufferRef source = NULL;
@@ -120,12 +123,10 @@ static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id in
     CMTime cmNow0 = CMClockGetTime(CMClockGetHostTimeClock());
     double age0 = CMTIME_IS_VALID(sbPts0)
                       ? CMTimeGetSeconds(CMTimeSubtract(cmNow0, sbPts0)) * 1000.0 : -1.0;
-    static long long lastRenderNs;
-    static long long skipped;
-    if (nv12 && age0 > 280.0 && lastRenderNs && t0 - lastRenderNs < 5000000000LL) {
-      ++skipped;
-      if (skipped <= 5 || (skipped % 50) == 0)
-        camperf("PC skip n=%lld age=%.0f mono=%lld", skipped, age0, t0);
+    if (nv12 && age0 > 280.0 && renderLastNs && t0 - renderLastNs < 5000000000LL) {
+      ++renderSkipped;
+      if (renderSkipped <= 5 || (renderSkipped % 50) == 0)
+        camperf("PC skip n=%lld age=%.0f mono=%lld", renderSkipped, age0, t0);
       return;
     }
     if (source) {
@@ -151,7 +152,7 @@ static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id in
   long long t2 = camperf_ns();
   if (source) {
     static int64_t frames;
-    lastRenderNs = camperf_ns();
+    renderLastNs = camperf_ns();
     ++frames;
     CMSampleBufferRef sb = copy ?: sample;
     CMTime sbPts = CMSampleBufferGetPresentationTimeStamp(sb);
