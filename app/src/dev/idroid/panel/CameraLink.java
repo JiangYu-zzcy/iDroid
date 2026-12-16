@@ -23,6 +23,9 @@ import android.net.LocalSocketAddress;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import android.util.Log;
 import android.view.Surface;
 import java.io.Closeable;
@@ -580,6 +583,11 @@ final class CameraLink implements Closeable {
         // on low-memory devices to save one YUV buffer.
         int maxImages = tag == 1 || lowMemory(activity) ? 2 : 3;
         ImageReader images = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, maxImages);
+        final AtomicInteger perfSeq = new AtomicInteger();
+        final AtomicInteger perfDrop = new AtomicInteger();
+        final long[] lastCallbackNs = {0};
+        Log.i("iDroidCamPerf", String.format(Locale.US, "pipe tag=%d %dx%d rot=%d maxImages=%d",
+                tag, width, height, rotation, maxImages));
         images.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
             private boolean sending;
 
@@ -587,10 +595,15 @@ final class CameraLink implements Closeable {
                 if (current != client || (source != reader && source != stillReader)) return;
                 if (sending && tag == 1) return;
                 byte[] meta = null;
+                long acquiredNs = SystemClock.elapsedRealtimeNanos();
+                long gapNs = lastCallbackNs[0] == 0 ? 0 : acquiredNs - lastCallbackNs[0];
+                lastCallbackNs[0] = acquiredNs;
                 long timestamp = 0;
+                long copyNs = 0;
+                boolean isDirect = false;
                 try (Image image = tag == 1 ? source.acquireNextImage() : source.acquireLatestImage()) {
                     // Always drain preview buffers, even while the guest is busy consuming the last frame.
-                    if (image == null || sending) return;
+                    if (image == null || sending) { perfDrop.incrementAndGet(); return; }
                     retries = errors = 0;
                     timestamp = image.getTimestamp();
                     header.putLong(1, timestamp);
@@ -601,6 +614,8 @@ final class CameraLink implements Closeable {
                                 u.getBuffer(), u.getRowStride(), u.getPixelStride(),
                                 v.getBuffer(), v.getRowStride(), v.getPixelStride(), width, height);
                     }
+                    isDirect = direct[0];
+                    long copyStart = SystemClock.elapsedRealtimeNanos();
                     if (direct[0]) {
                         yuv.copyNv12Direct(frame, payload,
                                 y.getBuffer(), y.getRowStride(),
@@ -612,6 +627,7 @@ final class CameraLink implements Closeable {
                                 u.getBuffer(), u.getRowStride(), u.getPixelStride(),
                                 v.getBuffer(), v.getRowStride(), v.getPixelStride());
                     }
+                    copyNs = SystemClock.elapsedRealtimeNanos() - copyStart;
                     if (tag == 0) {
                         frame[0] = 0;
                         if (client.pendingPreviewShots > 0) {
@@ -622,12 +638,24 @@ final class CameraLink implements Closeable {
                     meta = metadataFrame(frame[0], timestamp, width, height, rotation);
                 }
                 final byte[] metadata = meta;
+                final long ts = timestamp, acq = acquiredNs, copy = copyNs, gap = gapNs;
+                final int seq = perfSeq.incrementAndGet(), drops = perfDrop.get();
+                final boolean dir = isDirect;
+                final int head = frame[0];
                 sending = true;
                 sender.post(() -> {
+                    long w0 = SystemClock.elapsedRealtimeNanos();
+                    boolean failed = false;
                     try {
                         if (metadata != null) out.write(metadata);
                         out.write(frame);
-                    } catch (IOException e) { disconnect(client.socket); }
+                    } catch (IOException e) { failed = true; disconnect(client.socket); }
+                    long w1 = SystemClock.elapsedRealtimeNanos();
+                    Log.i("iDroidCamPerf", String.format(Locale.US,
+                            "A tag=%d n=%d drop=%d gap=%.1f age=%.1f copy=%.1f queue=%.1f write=%.1f dir=%s head=%d %dx%d ts=%d mono=%d fail=%b",
+                            tag, seq, drops, gap / 1e6, (acq - ts) / 1e6, copy / 1e6,
+                            Math.max(0, (w0 - acq - copy)) / 1e6, (w1 - w0) / 1e6,
+                            dir ? "direct" : "java", head, width, height, ts, w1, failed));
                     handler.post(() -> {
                         sending = false;
                         if (tag == 1) onImageAvailable(source);

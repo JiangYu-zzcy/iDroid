@@ -4,6 +4,8 @@
 #import <VideoToolbox/VideoToolbox.h>
 #import <objc/runtime.h>
 
+#include "camperf.h"
+
 // The D27 camera graph uses this helper to copy timing and sample metadata when
 // a node replaces an image. It also updates the caller's cached format description.
 extern OSStatus BWCMSampleBufferCreateCopyWithNewPixelBuffer(
@@ -99,9 +101,19 @@ static char converterKey;
 
 static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id input) {
   CMSampleBufferRef copy = NULL;
+  CVPixelBufferRef source = NULL;
+  int64_t wireTs = -1;
+  long long t0 = camperf_ns();
   if (sample) {
-    CVPixelBufferRef source = CMSampleBufferGetImageBuffer(sample);
+    source = CMSampleBufferGetImageBuffer(sample);
     OSType format = source ? CVPixelBufferGetPixelFormatType(source) : 0;
+    if (source) {
+      CFTypeRef md = CVBufferGetAttachment(source, CFSTR("MetadataDictionary"), NULL);
+      if (md && CFGetTypeID(md) == CFDictionaryGetTypeID()) {
+        id tsObj = [(NSDictionary *)md objectForKey:@"timestamp"];
+        if ([tsObj respondsToSelector:@selector(longLongValue)]) wireTs = [tsObj longLongValue];
+      }
+    }
     if (format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
         format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
       IDroidPreviewConverter *converter = objc_getAssociatedObject(sink, &converterKey);
@@ -113,7 +125,16 @@ static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id in
       copy = [converter copyPreview:sample image:source];
     }
   }
+  long long t1 = camperf_ns();
   renderSample(sink, selector, copy ?: sample, input);
+  long long t2 = camperf_ns();
+  if (source) {
+    static int64_t frames;
+    ++frames;
+    camperf("PC n=%lld ts=%lld mono=%lld conv=%.2f render=%.2f age=%.1f",
+            frames, (long long)wireTs, t2, camperf_ms(t1 - t0), camperf_ms(t2 - t1),
+            wireTs > 0 ? camperf_ms(t2 - wireTs) : -1.0);
+  }
   if (copy) CFRelease(copy);
 }
 

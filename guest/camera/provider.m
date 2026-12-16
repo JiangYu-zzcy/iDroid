@@ -17,6 +17,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "camperf.h"
+
 #define TORCH_DEVICE "/dev/idroid-torch"
 #define TORCH_REQUEST_MAGIC 0x52544449u /* 'IDTR' */
 #define TORCH_STATUS_MAGIC 0x53544449u  /* 'IDTS' */
@@ -598,8 +600,11 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
   struct FrameSize sizes[2];
   NSDictionary *pendingMetadata = nil;
   bool movieFromWire = false;
+  int perfFrames = 0;
   if (active && read_all(fd, sizes, sizeof(sizes)) &&
       supported_size(sizes[0]) && supported_size(sizes[1])) {
+    camperf("P start sizes=%ux%u,%ux%u mono=%lld", sizes[0].width, sizes[0].height,
+            sizes[1].width, sizes[1].height, camperf_ns());
     capacity = 8 + MAX((size_t)sizes[0].width * sizes[0].height,
                        (size_t)sizes[1].width * sizes[1].height) * 3 / 2;
     buf = malloc(capacity);
@@ -607,7 +612,9 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
     CMTime base = kCMTimeInvalid;
     while (buf) {
       uint8_t tag = 0;
+      long long t_tag0 = camperf_ns();
       if (!read_all(fd, &tag, 1)) break;
+      long long t_tag1 = camperf_ns();
       if (tag == 3) {
         // Metadata record: int64 timestamp, uint32 length, UTF-8 JSON dictionary.
         uint8_t header[12];
@@ -658,6 +665,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
         capacity = sizeof(int64_t) + payload;
       }
       if (!read_all(fd, buf, sizeof(int64_t) + payload)) break;
+      long long t_got = camperf_ns();
       pthread_mutex_lock(&state->lock);
       active = (state->session == session && state->control != 0);
       pthread_mutex_unlock(&state->lock);
@@ -689,14 +697,17 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
           CVPixelBufferPoolRef pool = (CVPixelBufferPoolRef)output[@"BufferPool"];
           FrameHandler emit = output[@"PixelBufferHandler"];
           CVPixelBufferRef pixel = NULL;
+          long long t_p0 = camperf_ns();
           if (CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pixel))
             continue;
+          long long t_p1 = camperf_ns();
           bool filled;
           if (kind == CAMERA_OUTPUT_DEPTH) {
             filled = fill_depth(pixel, [output[@"PixelFormat"] unsignedIntValue]);
           } else {
             filled = fill_nv12(pixel, buf + sizeof(int64_t), size.width, size.height);
           }
+          long long t_f1 = camperf_ns();
           if (!filled) {
             CVPixelBufferRelease(pixel);
             continue;
@@ -708,7 +719,17 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
           }
           CVBufferSetAttachment(pixel, CFSTR("MetadataDictionary"),
                                 (CFTypeRef)metadata, kCVAttachmentMode_ShouldPropagate);
+          long long t_e0 = camperf_ns();
           emit(pixel, pts);
+          long long t_e1 = camperf_ns();
+          if (!still && tag == 0 && kind == CAMERA_OUTPUT_PREVIEW) {
+            camperf("P n=%d mono=%lld ts=%lld %ux%u rtag=%.2f body=%.2f pool=%.2f fill=%.2f emit=%.2f age_rx=%.1f age_emit=%.1f",
+                    ++perfFrames, t_got, (long long)timestamp, size.width, size.height,
+                    camperf_ms(t_tag1 - t_tag0), camperf_ms(t_got - t_tag1),
+                    camperf_ms(t_p1 - t_p0), camperf_ms(t_f1 - t_p1),
+                    camperf_ms(t_e1 - t_e0), camperf_ms(t_got - timestamp),
+                    camperf_ms(t_e1 - timestamp));
+          }
           if (output == outputs.firstObject)
             count++;
           CVPixelBufferRelease(pixel);
@@ -717,6 +738,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
     }
   }
   [pendingMetadata release];
+  camperf("P end n=%d", perfFrames);
   free(buf);
   close(fd);
   int staleControl = -1;
