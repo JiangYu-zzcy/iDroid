@@ -486,6 +486,17 @@ bool persistent_edge(uint16_t flags) {
 
 constexpr int kEdgeFdMin = 900;
 uint64_t edge_generation;
+int arm_edge(int i, int fd, int op) {
+  Knote& k = g_knotes[i];
+  epoll_event ev{};
+  ev.events = epoll_events(k) | EPOLLET;
+  ev.data.u64 = (1ull << 63) | (++edge_generation << 16) | i;
+  if (epoll_ctl(g_epoll, op, fd, &ev) < 0) return d::err(errno);
+  k.edge_fd = fd;
+  k.edge_token = ev.data.u64;
+  return 0;
+}
+
 int register_edge(int i, int fd) {
   Knote& k = g_knotes[i];
   mark_tracked_fd(fd);
@@ -497,13 +508,7 @@ int register_edge(int i, int fd) {
     k.edge_token = 0;
     return 0;
   }
-  epoll_event ev{};
-  ev.events = epoll_events(k) | EPOLLET;
-  ev.data.u64 = (1ull << 63) | (++edge_generation << 16) | i;
-  if (epoll_ctl(g_epoll, EPOLL_CTL_ADD, fd, &ev) < 0) return d::err(errno);
-  k.edge_fd = fd;
-  k.edge_token = ev.data.u64;
-  return 0;
+  return arm_edge(i, fd, EPOLL_CTL_ADD);
 }
 
 int watch_edge(int i) {
@@ -1036,6 +1041,14 @@ int apply(int kq, const Kev& c) {
   }
   // Modify an existing knote.
   Knote& k = g_knotes[i];
+  // XNU samples readiness again on an explicit enable or re-add, even
+  // after EV_CLEAR consumed the last edge. Re-poll only this filter's
+  // duplicate and retire any event already in flight under the old token.
+  bool recheck = (c.flags & EV_ENABLE) || (k.enabled && (c.flags & EV_ADD));
+  if (recheck && !(c.flags & EV_DISABLE) && k.edge_token && !k.active &&
+      (!(c.flags & EV_ADD) || persistent_edge(c.flags))) {
+    if (int err = arm_edge(i, k.edge_fd, EPOLL_CTL_MOD)) return err;
+  }
   if (c.flags & EV_ADD) {
     if ((c.filter == EVFILT_READ || c.filter == EVFILT_WRITE) &&
         persistent_edge(c.flags) != persistent_edge(k.kev.flags)) {
