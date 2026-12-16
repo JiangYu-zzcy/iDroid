@@ -275,11 +275,8 @@ final class CameraLink implements Closeable {
         // Cap preview at 720p on devices with about 4 GB of RAM. This cuts the YUV data
         // Camera2 sends through the HAL and into the guest.
         boolean lowMemory = lowMemory(context);
-        // The preview crosses Android -> host -> guest VTPixelTransferSession, where NV12 to
-        // BGRA conversion is proportional to pixel count. 720p keeps the camera UI responsive
-        // while stills stay at full resolution. (The old 1080p cap made preview visibly lag.)
-        int maxLongSide = 1280;
-        int maxShortSide = 720;
+        int maxLongSide = lowMemory ? 1280 : 1920;
+        int maxShortSide = lowMemory ? 720 : 1080;
         Size selected = selectSize(sizes, Math.min(maxLongSide, Math.max(w, h)),
                                    Math.min(maxShortSide, Math.min(w, h)));
         if (selected != null || !lowMemory) return selected;
