@@ -65,7 +65,7 @@ static ANativeWindow* g_window;      // the host window of g_parent (null when g
 static ASurfaceControl* g_parent;    // what the layer lies on
 static int g_parent_owned;           // g_parent is ours (a window host layer), not the view's
 static struct Layer* g_layer;
-static int g_left, g_top, g_width, g_height;  // the panel's rectangle on the surface
+static int g_left, g_top, g_width, g_height;  // the panel's rectangle on the surface (may extend above/left; panel_geometry crops it)
 static int32_t g_transform = ANATIVEWINDOW_TRANSFORM_IDENTITY;
 static int g_shown = 1;                       // the panel is on
 static float g_alpha = 0;                     // how much the layer shows (Java's boot animation is under it)
@@ -529,6 +529,38 @@ static void set_shown(ASurfaceTransaction* t) {
   set_cursor_state(t);
 }
 
+// The panel layer's source and destination rectangles. A rectangle that reaches above or
+// left of the surface (the Dynamic Island alignment shift) has those pixels cropped from the
+// source buffer instead of being handed to SurfaceFlinger as a negative destination: a layer
+// transaction with a negative destination leaves the layer unseen, so its buffers are never
+// released and the panel link stalls. Cropping the source keeps the same visible mapping.
+// A rotated panel keeps the plain rectangle; the alignment shift applies in portrait only.
+static void panel_geometry(ARect* source, uint32_t frame_w, uint32_t frame_h, ARect* dest) {
+  source->left = 0;
+  source->top = 0;
+  source->right = (int32_t)frame_w;
+  source->bottom = (int32_t)frame_h;
+  dest->left = g_left;
+  dest->top = g_top;
+  dest->right = g_left + g_width;
+  dest->bottom = g_top + g_height;
+  if (g_transform != ANATIVEWINDOW_TRANSFORM_IDENTITY) return;
+  if (dest->top < 0 && g_height > 0 && frame_h > 0) {
+    int64_t crop = ((int64_t)(-dest->top) * frame_h + g_height / 2) / g_height;
+    if (crop >= source->bottom) crop = source->bottom - 1;
+    if (crop < 0) crop = 0;
+    source->top += (int32_t)crop;
+    dest->top = 0;
+  }
+  if (dest->left < 0 && g_width > 0 && frame_w > 0) {
+    int64_t crop = ((int64_t)(-dest->left) * frame_w + g_width / 2) / g_width;
+    if (crop >= source->right) crop = source->right - 1;
+    if (crop < 0) crop = 0;
+    source->left += (int32_t)crop;
+    dest->left = 0;
+  }
+}
+
 // Places the layer and shows or hides it (g_lock held). With a buffer, a frame of it.
 static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq,
                   uint32_t flags) {
@@ -569,8 +601,8 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     }
     ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
     ASurfaceTransaction_setBufferDataSpace(t, g_layer->control, ADATASPACE_SRGB);
-    ARect source = {0, 0, (int32_t)width, (int32_t)height};
-    ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
+    ARect source, dest;
+    panel_geometry(&source, width, height, &dest);
     if (g_width > 0 && g_height > 0)
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, g_transform);
     g_on_screen = 1;
@@ -1016,8 +1048,8 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setPanel(JNIEnv* env, j
   if (g_layer) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     if (g_on_screen && g_width > 0 && g_height > 0) {
-      ARect source = {0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height};
-      ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
+      ARect source, dest;
+      panel_geometry(&source, g_frame_width, g_frame_height, &dest);
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, g_transform);
     }
     set_shown(t);
