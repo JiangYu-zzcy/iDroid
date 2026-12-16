@@ -151,6 +151,10 @@ final class VideoDecoderLink implements Closeable {
         try {
             if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
             socket.setSoTimeout(5000); // LocalSocket sets both SO_RCVTIMEO and SO_SNDTIMEO
+            try {
+                socket.setSendBufferSize(4 * 1024 * 1024);
+                socket.setReceiveBufferSize(512 * 1024);
+            } catch (IOException ignored) {}
             // connect() alone cannot distinguish a busy listener. Only an admitted
             // client should take over from the guest's existing decoder factory.
             int mask = capabilities();
@@ -212,6 +216,14 @@ final class VideoDecoderLink implements Closeable {
                 if (!readable) continue;
                 if (Build.VERSION.SDK_INT >= 30 && caps.isFeatureSupported(CodecCapabilities.FEATURE_LowLatency))
                     format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+                if (!tenBit) {
+                    for (int color : caps.colorFormats) {
+                        if (color == CodecCapabilities.COLOR_FormatYUV420SemiPlanar) {
+                            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, color);
+                            break;
+                        }
+                    }
+                }
                 return info.getName();
             }
         }
@@ -266,7 +278,7 @@ final class VideoDecoderLink implements Closeable {
         private CameraYuv packer;
         private byte[] pixels;
         private long delivered;
-        private boolean outputEos, fullRange;
+        private boolean outputEos, fullRange, semiPlanar;
 
         void run(LocalSocket socket) throws IOException, ErrnoException {
             stream = new AvcProtocol(new DataInputStream(socket.getInputStream()));
@@ -290,6 +302,8 @@ final class VideoDecoderLink implements Closeable {
             codec = decoder(format, mime, stream.tenBit);
             try {
                 decodeOrder = startDecoder(codec, format);
+                semiPlanar = !stream.tenBit && format.getInteger(MediaFormat.KEY_COLOR_FORMAT)
+                        == CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
                 if (!stream.tenBit) packer = new CameraYuv(stream.width, stream.height, 0);
                 pixels = new byte[stream.width * stream.height * 3 / (stream.tenBit ? 1 : 2)];
                 Log.i(TAG, name + " decoder=" + codec.getName());
@@ -353,6 +367,10 @@ final class VideoDecoderLink implements Closeable {
                 MediaFormat format = codec.getOutputFormat();
                 fullRange = format.containsKey(MediaFormat.KEY_COLOR_RANGE)
                         && format.getInteger(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL;
+                if (!stream.tenBit && format.containsKey(MediaFormat.KEY_COLOR_FORMAT)) {
+                    semiPlanar = format.getInteger(MediaFormat.KEY_COLOR_FORMAT)
+                            == CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
+                }
                 return true;
             }
             if (index < 0) return index != MediaCodec.INFO_TRY_AGAIN_LATER;
@@ -392,6 +410,13 @@ final class VideoDecoderLink implements Closeable {
                 if (p[0].getPixelStride() != 2 || p[1].getPixelStride() != 4 || p[2].getPixelStride() != 4)
                     throw new IOException("Bad P010 pixel strides");
                 stream.packP010(pixels, y, p[0].getRowStride(), u, p[1].getRowStride(), v, p[2].getRowStride());
+                return;
+            }
+            if (semiPlanar && p[0].getPixelStride() == 1
+                    && CameraYuv.isInterleavedNv12(u, p[1].getRowStride(), p[1].getPixelStride(),
+                            v, p[2].getRowStride(), p[2].getPixelStride(), stream.width, stream.height)) {
+                packer.copyNv12Direct(pixels, 0, y, p[0].getRowStride(),
+                        u, p[1].getRowStride(), v, p[2].getRowStride());
                 return;
             }
             packer.copy(pixels, 0, y, p[0].getRowStride(), p[0].getPixelStride(),

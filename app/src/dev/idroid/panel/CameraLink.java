@@ -553,6 +553,10 @@ final class CameraLink implements Closeable {
         int payload = 1 + Long.BYTES;
         byte[] frame = new byte[payload + width * height * 3 / 2];
         CameraYuv yuv = new CameraYuv(width, height, rotation);
+        // The camera HAL usually hands us interleaved NV12 (U/V share storage, stride 2).
+        // Bulk-copy that directly instead of re-interleaving byte by byte in Java; this is
+        // the same quality, just far less CPU per frame. Other layouts/rotations fall back.
+        final boolean[] direct = {false};
         frame[0] = (byte) tag;
         ByteBuffer header = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
         // Still captures send one image at a time, so two buffers are enough. Preview uses
@@ -573,10 +577,22 @@ final class CameraLink implements Closeable {
                     header.putLong(1, image.getTimestamp());
                     Image.Plane[] planes = image.getPlanes();
                     Image.Plane y = planes[0], u = planes[1], v = planes[2];
-                    yuv.copy(frame, payload,
-                            y.getBuffer(), y.getRowStride(), y.getPixelStride(),
-                            u.getBuffer(), u.getRowStride(), u.getPixelStride(),
-                            v.getBuffer(), v.getRowStride(), v.getPixelStride());
+                    if (rotation == 0) {
+                        direct[0] = y.getPixelStride() == 1 && CameraYuv.isInterleavedNv12(
+                                u.getBuffer(), u.getRowStride(), u.getPixelStride(),
+                                v.getBuffer(), v.getRowStride(), v.getPixelStride(), width, height);
+                    }
+                    if (direct[0]) {
+                        yuv.copyNv12Direct(frame, payload,
+                                y.getBuffer(), y.getRowStride(),
+                                u.getBuffer(), u.getRowStride(),
+                                v.getBuffer(), v.getRowStride());
+                    } else {
+                        yuv.copy(frame, payload,
+                                y.getBuffer(), y.getRowStride(), y.getPixelStride(),
+                                u.getBuffer(), u.getRowStride(), u.getPixelStride(),
+                                v.getBuffer(), v.getRowStride(), v.getPixelStride());
+                    }
                     if (tag == 0) {
                         frame[0] = 0;
                         if (client.pendingPreviewShots > 0) {

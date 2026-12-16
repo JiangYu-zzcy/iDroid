@@ -223,6 +223,10 @@ Sys open_bridge(int flags, const char* name, uint8_t stream, unsigned decoder = 
       close(fd);
       return Sys::fail(d::err(err));
     }
+    int rcvbuf = 4 * 1024 * 1024;
+    int sndbuf = 512 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
     uint8_t admitted;
     if (recv(fd, &admitted, 1, 0) != 1 || !avc::admitted(admitted, decoder)) {
       close(fd);
