@@ -66,14 +66,18 @@ pid_t fork_guest() {
   fileport::before_fork();
   trap::necp_before_fork();
   gpu::before_fork();
+  iosurface::before_fork();
+  vm::before_fork();
   probes_before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
   probes_after_fork();
+  vm::after_fork();
   if (child == 0) {
     shm::reset_after_fork();
     path::fork_child();
   }
+  iosurface::after_fork(child == 0);
   gpu::after_fork(child == 0);
   trap::necp_after_fork();
   fileport::after_fork(child == 0);
@@ -1259,6 +1263,7 @@ trap::Sys fork() {
   iosurface::reset_after_fork();
   iokit::reset_after_fork();
   trap::reset_sync_after_fork();
+  iosurface::finish_fork_cleanup();
   if (ThreadHost* th = current_thread()) {
     th->host_tid = static_cast<int32_t>(gettid());
     th->thread_port = ipc::kobject_port(mig::Kobj::kThread, 0);

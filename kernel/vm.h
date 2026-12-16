@@ -45,6 +45,8 @@ void reserve_all();
 
 // Drops every guest mapping and starts over (exec).
 void reset();
+void before_fork();
+void after_fork();
 
 struct Range { uint64_t lo, hi; };  // page-aligned [lo, hi)
 // Drops every guest mapping except the sorted, non-overlapping `kept` ranges (inherited

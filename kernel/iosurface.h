@@ -48,8 +48,13 @@ void set_bulk_attachments(uint8_t* at, const uint8_t* from, uint64_t have, uint6
 void init();
 // Forgets this process's mappings (exec: the address space is gone).
 void reset();
+// Keep this process's local mapping table stable across the host fork.
+void before_fork();
+void after_fork(bool child);
 // In a fork's child: a lock a thread of the parent's held is not held here.
 void reset_after_fork();
+// Releases orphaned mappings captured across fork once VM and memobj locks are reset.
+void finish_fork_cleanup();
 void port_gone(uint32_t id);
 
 // A user-client method (io_connect_method on IOSurfaceRoot). props is set for selector 0.
