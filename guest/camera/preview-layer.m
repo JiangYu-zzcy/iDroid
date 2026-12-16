@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <Accelerate/Accelerate.h>
 #import <VideoToolbox/VideoToolbox.h>
+#import <CoreMedia/CMSync.h>
 #import <objc/runtime.h>
 
 #include "camperf.h"
@@ -131,10 +132,15 @@ static void renderPreview(id sink, SEL selector, CMSampleBufferRef sample, id in
   if (source) {
     static int64_t frames;
     ++frames;
-    camperf("PC n=%lld ts=%lld mono=%lld src=%zux%zu conv=%.2f render=%.2f age=%.1f",
+    CMSampleBufferRef sb = copy ?: sample;
+    CMTime sbPts = CMSampleBufferGetPresentationTimeStamp(sb);
+    CMTime cmNow = CMClockGetTime(CMClockGetHostTimeClock());
+    double ageCm = CMTIME_IS_VALID(sbPts) ? CMTimeGetSeconds(CMTimeSubtract(cmNow, sbPts)) * 1000.0 : -1.0;
+    camperf("PC n=%lld ts=%lld mono=%lld src=%zux%zu conv=%.2f render=%.2f age=%.1f pts=%lld/%d age_cm=%.1f",
             frames, (long long)wireTs, t2, CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source),
             camperf_ms(t1 - t0), camperf_ms(t2 - t1),
-            wireTs > 0 ? camperf_ms(t2 - wireTs) : -1.0);
+            wireTs > 0 ? camperf_ms(t2 - wireTs) : -1.0,
+            (long long)sbPts.value, sbPts.timescale, ageCm);
   }
   if (copy) CFRelease(copy);
 }

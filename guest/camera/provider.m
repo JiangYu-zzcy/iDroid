@@ -717,6 +717,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
         base = CMClockGetTime(CMClockGetHostTimeClock());
       }
       CMTime pts = CMTimeAdd(base, CMTimeMake(timestamp - first, 1000000000));
+      long long perfNowCm = CMClockGetTime(CMClockGetHostTimeClock()).value;
       @autoreleasepool {
         NSMutableDictionary *metadata = [NSMutableDictionary dictionary];
         metadata[@"PortType"] = (NSString *)port;
@@ -763,13 +764,14 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
           emit(pixel, pts);
           long long t_e1 = camperf_ns();
           if (!still && tag == 0 && kind == CAMERA_OUTPUT_PREVIEW) {
-            camperf("P n=%d mono=%lld ts=%lld %ux%u dst=%zux%zu rtag=%.2f body=%.2f pool=%.2f fill=%.2f emit=%.2f age_rx=%.1f age_emit=%.1f",
-                    ++perfFrames, t_got, (long long)timestamp, size.width, size.height,
+            camperf("P n=%d mono=%lld ts=%lld pts=%lld/%d %ux%u dst=%zux%zu rtag=%.2f body=%.2f pool=%.2f fill=%.2f emit=%.2f age_rx=%.1f age_emit=%.1f cm_now=%lld",
+                    ++perfFrames, t_got, (long long)timestamp, (long long)pts.value, pts.timescale,
+                    size.width, size.height,
                     CVPixelBufferGetWidthOfPlane(pixel, 0), CVPixelBufferGetHeightOfPlane(pixel, 0),
                     camperf_ms(t_tag1 - t_tag0), camperf_ms(t_got - t_tag1),
                     camperf_ms(t_p1 - t_p0), camperf_ms(t_f1 - t_p1),
                     camperf_ms(t_e1 - t_e0), camperf_ms(t_got - timestamp),
-                    camperf_ms(t_e1 - timestamp));
+                    camperf_ms(t_e1 - timestamp), perfNowCm);
           }
           if (output == outputs.firstObject)
             count++;
@@ -999,6 +1001,12 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     state->width = [format[@"SensorWidth"] intValue];
     state->height = [format[@"SensorHeight"] intValue];
     preview_dimensions(state->width, state->height, &state->previewWidth, &state->previewHeight);
+    // Temporary diagnostic toggle: the 1080p-class preview pool only when this flag file
+    // exists, so old (sensor-size) and new pools can be A/B'd without rebuilding.
+    if (access("/private/var/tmp/cam-preview-pool", F_OK) != 0) {
+      state->previewWidth = state->width;
+      state->previewHeight = state->height;
+    }
     state->front = front;
     state->device = path;
     state->port = CFRetain((CFStringRef)port);
