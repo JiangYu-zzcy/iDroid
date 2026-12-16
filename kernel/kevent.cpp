@@ -2211,12 +2211,16 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
         is_closed = true;
       } else {
         int max = nevents < 64 ? nevents : 64;
+        // The wait's sequence is taken before collecting: produce can drop g_lock (a Mach
+        // lookup), and a knote activated meanwhile may be one this pass has already looked
+        // at (a drained descriptor, armed again) or not taken; its activation then ends
+        // the wait at once and the queue is looked at again.
+        seq = g_kqs[kq].seq.load(std::memory_order_relaxed);
         n = collect(kq, evs, max, data_top ? &data_top : nullptr, data_bottom, flags & KEVENT_FLAG_STACK_DATA);
         if (n == 0) {
           if (g_kqs[kq].fd == -2) {
             is_closed = true;
           } else if (timeout_ns != 0) {
-            seq = g_kqs[kq].seq.load(std::memory_order_relaxed);
             g_kqs[kq].waiters.fetch_add(1, std::memory_order_relaxed);
             will_wait = true;
           }
