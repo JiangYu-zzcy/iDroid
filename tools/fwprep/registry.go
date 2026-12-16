@@ -514,13 +514,20 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// for a baseband that never boots.
 	drop(tree, "baseband")
 	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
-	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
-	if disp0 := find(tree, "disp0"); disp0 != nil {
-		disp0.children = append(disp0.children, &regNode{name: "disp0", class: "IOMobileFramebufferShim",
-			chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
-			props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
-				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)},
-				{"IOMFBNumLayers", framebufferLayers()}}})
+	// IOMobileFramebuffer.framework looks for device_type and the panel properties. The
+	// external display pipe (dispext0) gets a framebuffer too: the framework matches both
+	// pipes and waits up to 30 seconds for the second service when it is missing, which is
+	// 30 seconds on every boot before SpringBoard can finish starting.
+	for _, pipe := range []struct{ node, name string; external bool }{
+		{"disp0", "disp0", false}, {"dispext0", "dispext0", true},
+	} {
+		if n := find(tree, pipe.node); n != nil {
+			n.children = append(n.children, &regNode{name: pipe.name, class: "IOMobileFramebufferShim",
+				chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
+				props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
+					{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(pipe.external)},
+					{"IOMFBNumLayers", framebufferLayers()}}})
+		}
 	}
 	// LCD (iPad) needs AppleARMBacklight so CoreBrightness and SpringBoard's backlight
 	// watchdog live. OLED phones have a backlight node without a current table; without the
@@ -790,7 +797,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "8\n" // phone OLED also gets AppleARMBacklight for DisplayBrightness
+const registryVersion = "9\n" // phone also publishes the external display pipe (dispext0) framebuffer
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
