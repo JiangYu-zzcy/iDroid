@@ -1647,17 +1647,23 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_setxattr: case B_fsetxattr: {
       char nm[256];
       if ((e = xattr_name(gstr(a[1]), nm, sizeof nm))) { *out = Sys::fail(e); return true; }
+      // Darwin sys/xattr.h: CREATE and REPLACE are 2 and 4. Let the
+      // host check existence in the same operation that writes the value.
+      if ((a[5] & 6) == 6) { *out = Sys::fail(d::EINVAL_); return true; }
+      int flags = (a[5] & 2) ? XATTR_CREATE : (a[5] & 4) ? XATTR_REPLACE : 0;
       int r;
       if (n == B_fsetxattr) {
         if (d::is_macos_sealed_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
-        r = fsetxattr(static_cast<int>(a[0]), nm, gp<void>(a[2]), a[3], 0);
+        r = fsetxattr(static_cast<int>(a[0]), nm, gp<void>(a[2]), a[3], flags);
       } else {
         if ((e = path::resolve(gstr(a[0]), !(a[5] & 1), hp))) { *out = Sys::fail(e); return true; }
         if (d::is_macos_sealed_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
-        r = (a[5] & 1) ? lsetxattr(hp, nm, gp<void>(a[2]), a[3], 0)
-                       : setxattr(hp, nm, gp<void>(a[2]), a[3], 0);
+        r = (a[5] & 1) ? lsetxattr(hp, nm, gp<void>(a[2]), a[3], flags)
+                       : setxattr(hp, nm, gp<void>(a[2]), a[3], flags);
       }
-      *out = (r < 0 && (errno == ENOTSUP || errno == EOPNOTSUPP)) ? Sys::ok() : host(r);
+      if (r < 0 && errno == ENODATA) *out = Sys::fail(d::ENOATTR_);
+      else if (r < 0 && !flags && (errno == ENOTSUP || errno == EOPNOTSUPP)) *out = Sys::ok();
+      else *out = host(r);
       return true;
     }
     case B_removexattr: case B_fremovexattr: {
