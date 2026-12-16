@@ -369,8 +369,8 @@ final class BridgeServer {
             switch (name) {
                 case "home": usage = PanelLink.USAGE_HOME; break;
                 case "power": usage = PanelLink.USAGE_POWER; break;
-                case "volup": usage = PanelLink.USAGE_VOLUME_UP; break;
-                case "voldown": usage = PanelLink.USAGE_VOLUME_DOWN; break;
+                case "volup": usage = VolumeKeys.VOLUME_UP; break;
+                case "voldown": usage = VolumeKeys.VOLUME_DOWN; break;
                 case "return": usage = PanelLink.USAGE_RETURN; keyboard = true; break;
                 case "play": usage = PanelLink.USAGE_PLAY; break;
                 case "pause": usage = PanelLink.USAGE_PAUSE; break;
