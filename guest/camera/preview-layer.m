@@ -47,7 +47,10 @@ static bool preview_vimage_nv12(CVPixelBufferRef source, CVPixelBufferRef image,
   vImage_Buffer out = {CVPixelBufferGetBaseAddress(image),
                        CVPixelBufferGetHeight(image), CVPixelBufferGetWidth(image),
                        CVPixelBufferGetBytesPerRow(image)};
-  vImage_Error err = vImageConvert_420Yp8_CbCr8ToARGB8888(&yp, &cbcr, &out, info, NULL, 255, kvImageNoFlags);
+  // vImage names this ARGB8888 (bytes A,R,G,B on the guest); the compositor asks for
+  // kCVPixelFormatType_32BGRA (bytes B,G,R,A). Reverse the channels explicitly.
+  const uint8_t permute[4] = {3, 2, 1, 0};
+  vImage_Error err = vImageConvert_420Yp8_CbCr8ToARGB8888(&yp, &cbcr, &out, info, permute, 255, kvImageNoFlags);
   CVPixelBufferUnlockBaseAddress(image, 0);
   CVPixelBufferUnlockBaseAddress(source, kCVPixelBufferLock_ReadOnly);
   return err == kvImageNoError;
