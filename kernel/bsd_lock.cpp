@@ -33,7 +33,16 @@ Sys do_fcntl_lock(int fd, int cmd, uint64_t arg) {
   if (!vm::range_in_guest(arg, sizeof df)) return Sys::fail(d::EFAULT_);
   memcpy(&df, gp<uint8_t>(arg), sizeof df);
   struct flock64 lf {};
-  lf.l_type = df.type == 1 ? F_RDLCK : df.type == 3 ? F_WRLCK : F_UNLCK;
+  // An unknown type must never become an unlock. XNU also accepts
+  // F_UNLCK in a query, where only a conflicting writer is reported.
+  switch (df.type) {
+    case 1: lf.l_type = F_RDLCK; break;
+    case 2: lf.l_type = (cmd == 7 || cmd == 92) ? F_RDLCK : F_UNLCK; break;
+    case 3: lf.l_type = F_WRLCK; break;
+    default:
+      if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::err(errno));
+      return Sys::fail(d::EINVAL_);
+  }
   lf.l_whence = df.whence;
   lf.l_start = df.start;
   lf.l_len = df.len;
