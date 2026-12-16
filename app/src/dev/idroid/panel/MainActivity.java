@@ -266,14 +266,6 @@ public final class MainActivity extends Activity {
         root.addView(content, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        if (device.phone()
-                && getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE).getBoolean(PhoneDisplay.ISLAND, false)) {
-            // Keep the physical camera cutout inside the black island artwork without changing
-            // the guest panel's geometry (which the display pipeline is sensitive to).
-            root.addView(new IslandCover(this), new android.widget.FrameLayout.LayoutParams(
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        }
         performance = new PerformanceOverlay(this, panel);
         android.widget.FrameLayout.LayoutParams overlayParams = new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,

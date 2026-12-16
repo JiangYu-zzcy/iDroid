@@ -145,10 +145,42 @@ func cameraCmd(args []string) error {
 			return err
 		}
 	}
+	// Some iOS 27 builds read the generic iOS profile rather than the board copy. Keep its
+	// wide-color feature off too so StyleEngine::Apply (StaticAndHeap) is not requested.
+	generic := filepath.Join(root, "System/Library/PrivateFrameworks/CMCapture.framework/iOS/AVCaptureSession.plist")
+	if generic != path {
+		if src, readErr := os.ReadFile(generic); readErr == nil {
+			if patched, patchErr := patchWideColorFalse(src); patchErr == nil {
+				if err = writeCameraFile(generic, patched); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if err = defaultCameraEncoding(root); err != nil {
 		return err
 	}
 	return publishCameraServices(filepath.Join(root, registryDir, registryFile))
+}
+
+// patchWideColorFalse clears wideColorSupported in a camera profile's common settings. The
+// generic iOS/ profile is read by cameracaptured on newer iPhones; the board copy alone did
+// not remove the StyleEngine argument-buffer pipeline there.
+func patchWideColorFalse(source []byte) ([]byte, error) {
+	var profile map[string]any
+	if _, err := plist.Unmarshal(source, &profile); err != nil {
+		return nil, err
+	}
+	common, _ := profile["AVCaptureDeviceCommonSettings"].(map[string]any)
+	if common == nil {
+		return source, nil
+	}
+	if _, ok := common["wideColorSupported"]; !ok {
+		return source, nil
+	}
+	common["wideColorSupported"] = false
+	profile["AVCaptureDeviceCommonSettings"] = common
+	return plist.Marshal(profile, plist.BinaryFormat)
 }
 
 func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte, error) {
