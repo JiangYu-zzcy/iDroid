@@ -254,7 +254,7 @@ index aea9e2a53d5aebf7de7354e590f61635d85edae2..7a8ff4eaee9fa91825357e64d2a80b61
          self.drawn = Some(pipeline);
          if needed && !strides {
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index daa646a1e72a55a305dc1a665a00532b1f8bbd36..582a5f310d325015e21ff5c4a21641baa7e9e2be 100644
+index daa646a1e72a55a305dc1a665a00532b1f8bbd36..8254e5ac4368271e00087657f27925c11ba6e56e 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
 @@ -279,6 +279,15 @@ pub(crate) struct Core {
