@@ -635,7 +635,10 @@ bool should_shed_tier0(long total_kb, long avail_kb, long swap_total_kb, long sw
   if (total_kb <= 0) return false;
   long pct = avail_kb * 100 / total_kb;
   if (pct < 12) return true;
-  if (pct >= 35 || tier0_appex_count <= 16) return false;
+  // Only inside the ZRAM-pressure band: at 25-35% MemAvailable (e.g. 31% on a 12 GB
+  // Android host) there is still headroom and shedding every idle widget/poster appex is
+  // churn that restarts them immediately; leave that range to the normal pct < 12 path.
+  if (pct >= 25 || tier0_appex_count <= 16) return false;
   long swap_used_kb = (swap_total_kb > swap_free_kb && swap_free_kb >= 0)
                           ? (swap_total_kb - swap_free_kb)
                           : 0;
@@ -676,7 +679,7 @@ void shed_under_pressure() {
   // On Android hosts with large ZRAM (8-16 GB), kswapd compresses anonymous guest pages into
   // swap so MemAvailable stays near 18-25% even while dozens of idle widget/poster .appex
   // extensions accumulate gigabytes of VmSwap and thrash CPU. Count live restartable
-  // widget/poster/wallpaper .appex processes when pct < 35 so early shedding and
+  // widget/poster/wallpaper .appex processes when pct < 25 so early shedding and
   // vm.memory_pressure engage before LMK/kswapd saturation, while keeping interactive
   // extensions (e.g. Share.appex, Folder.appex) untouched until pct < 12 and WebKit/daemons
   // strictly gated on severe (pct < 6).

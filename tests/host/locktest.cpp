@@ -353,6 +353,12 @@ int main() {
     printf("should_shed_tier0(35%% avail): FAILED (expected false)\n");
     failures++;
   }
+  // 31% available (the observed 695 host: 3613760 of 11459056 kB with swap pressure and
+  // 24 widget/poster appex instances) must not trigger the early tier-0 shedding boost.
+  if (proc::should_shed_tier0(11459056, 3613760, 12582908, 7000000, 24)) {
+    printf("should_shed_tier0(31%% avail, 24 appex, swapped): FAILED (expected false)\n");
+    failures++;
+  }
 
   // 7. shm::quiesce_others() drains active sibling shm::Lock holders (including nested
   //    locks and arena allocations) before _exit(), without stalling on a sibling blocked
