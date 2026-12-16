@@ -413,7 +413,7 @@ bool test_kqueue_close_reclaims_slots_and_knotes() {
       int64_t edata = -1;
       std::memcpy(&eflags, evs + e * 32 + 10, 2);
       std::memcpy(&edata, evs + e * 32 + 16, 8);
-      if (eflags != 0x4000 /* EV_ERROR */ || edata != 0) receipts_ok = false;
+      if (!(eflags & 0x4000) /* EV_ERROR */ || edata != 0) receipts_ok = false;
     }
     if (!receipts_ok) {
       fprintf(stderr, "kevent EV_ADD|EV_RECEIPT failed at iter %d (err=%d n=%llu)\n", i, r.err,

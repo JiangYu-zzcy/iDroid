@@ -242,7 +242,7 @@ int main() {
   uint64_t proc_args[8] = {kq, reinterpret_cast<uint64_t>(&watch), 1, reinterpret_cast<uint64_t>(&event), 1, 0,
                            reinterpret_cast<uint64_t>(&to), 0};
   auto added = kevent::kevent(ctx, 369, proc_args);
-  check(!added.err && added.v0 == 1 && event.flags == 0x4000 && !event.data, "EVFILT_PROC registered");
+  check(!added.err && added.v0 == 1 && (event.flags & 0x4000) && !event.data, "EVFILT_PROC registered");
   // Send immediately: the watcher may still be switching from the local to the shared futex.
   ++proc::g_execs;
   shm::wake_all(&proc::g_proc_events);

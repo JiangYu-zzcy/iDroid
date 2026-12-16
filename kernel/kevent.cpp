@@ -844,7 +844,11 @@ void epoll_arm(int i) {
 
 void timer_set(Knote& k) {
   uint32_t f = k.kev.fflags;
-  int64_t v = k.kev.data;
+  // A nonpositive delay or a date before the epoch is already due.
+  // Converting a negative value to unsigned first could defer it for years.
+  int64_t v = k.kev.data > 0 ? k.kev.data : 0;
+  k.kev.flags |= EV_CLEAR;
+  if (f & 0x8) k.kev.flags |= EV_ONESHOT;  // NOTE_ABSOLUTE has no interval
   uint64_t ticks;
   if (f & 0x100) ticks = static_cast<uint64_t>(v);                         // NOTE_MACHTIME
   else if (f & 0x4) ticks = ns_to_abs(static_cast<uint64_t>(v));           // NOTE_NSECONDS
@@ -867,6 +871,7 @@ void timer_set(Knote& k) {
     k.interval = (k.kev.flags & EV_ONESHOT) ? 0 : ticks;
   }
   k.fired = 0;
+  k.active = false;  // Discard an uncollected expiry of the previous timer.
   if (k.deadline) {
     const uint64_t now_abs = commpage::absolute_time();
     const uint64_t now_mono = mono_now_ns();
@@ -967,6 +972,12 @@ int apply(int kq, const Kev& c) {
     }
     drop(i);
     return 0;
+  }
+  if (c.filter == EVFILT_TIMER && (c.flags & EV_ADD)) {
+    // Darwin sys/event.h: seconds, microseconds, nanoseconds and Mach
+    // ticks are mutually exclusive. Validate before changing a live timer.
+    uint32_t units = c.fflags & (0x1 | 0x2 | 0x4 | 0x100);
+    if (units & (units - 1)) return d::EINVAL_;
   }
   if (i < 0) {
     if (!(c.flags & EV_ADD)) return d::ENOENT_;
@@ -2139,7 +2150,7 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
       int err = apply(kq, ch);
       if ((err || (ch.flags & EV_RECEIPT)) && out < nevents) {
         Kev e = ch;
-        e.flags = EV_ERROR;
+        e.flags |= EV_ERROR;
         e.data = err;
         store(a[3] + static_cast<uint64_t>(out) * stride(which), which, e);
         ++out;
