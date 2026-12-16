@@ -472,12 +472,24 @@ final class CameraLink implements Closeable {
         return CaptureRequest.SCALER_ROTATE_AND_CROP_NONE;
     }
 
-    private CaptureRequest request(int template, Surface target) throws CameraAccessException {
+    private CaptureRequest.Builder builder(int template) throws CameraAccessException {
         CaptureRequest.Builder builder = camera.createCaptureRequest(template);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cameraRotation != null)
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoomRatio != null)
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio);
+        // Explicit 3A: the template's default AF mode is not to be relied on (some HALs
+        // leave AF off or idle), and continuous AF keeps the preview in focus.
+        builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
+        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+        builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+        return builder;
+    }
+
+    private CaptureRequest request(int template, Surface target) throws CameraAccessException {
+        CaptureRequest.Builder builder = builder(template);
         builder.addTarget(target);
         return builder.build();
     }
@@ -529,7 +541,22 @@ final class CameraLink implements Closeable {
                     Log.i("iDroidCamera", "Camera2 " + camera.getId() + " preview " + reader.getWidth() + "x" +
                           reader.getHeight() + " still " + still.getWidth() + "x" + still.getHeight() + " copy rotation " + copyRotation
                           + (zoomRatio == null ? "" : " zoom " + zoomRatio));
-                    configured.setRepeatingRequest(preview, null, handler);
+                    configured.setRepeatingRequest(preview, new CameraCaptureSession.CaptureCallback() {
+                        private Integer lastAf, lastAe;
+                        @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest req,
+                                                                 TotalCaptureResult result) {
+                            Integer af = result.get(CaptureResult.CONTROL_AF_STATE);
+                            Integer ae = result.get(CaptureResult.CONTROL_AE_STATE);
+                            if (af != null && !af.equals(lastAf)) {
+                                lastAf = af;
+                                Log.i("iDroidCamera", "af state " + af + " ae " + ae);
+                            }
+                            if (ae != null && !ae.equals(lastAe)) {
+                                lastAe = ae;
+                                Log.i("iDroidCamera", "ae state " + ae + " af " + af);
+                            }
+                        }
+                    }, handler);
                 } catch (CameraAccessException | IllegalStateException e) { lose(); }
                 catch (IOException e) { disconnect(client.socket); }
             }
@@ -669,12 +696,62 @@ final class CameraLink implements Closeable {
     private void captureStill(Client client) {
         if (current != client || activeClient != client || session == null) return;
         if (stillReader == null) { client.pendingPreviewShots++; return; }
+        // Lock focus/exposure on the preview first so the still is in focus. The trigger
+        // request also keeps the repeating preview running; a timeout falls back to taking
+        // the photo anyway rather than losing the shutter.
+        final int opened = generation;
+        try {
+            CaptureRequest.Builder pre = builder(CameraDevice.TEMPLATE_PREVIEW);
+            pre.addTarget(reader.getSurface());
+            pre.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
+            pre.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START);
+            session.capture(pre.build(), new CameraCaptureSession.CaptureCallback() {
+                private boolean fired;
+                private long started;
+                @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest req, long ts, long frame) {
+                    if (started == 0) started = SystemClock.elapsedRealtime();
+                }
+                @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest req,
+                                                         TotalCaptureResult result) {
+                    if (fired) return;
+                    Integer af = result.get(CaptureResult.CONTROL_AF_STATE);
+                    Integer ae = result.get(CaptureResult.CONTROL_AE_STATE);
+                    boolean locked = af != null && (af == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED
+                            || af == CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
+                    boolean aeOk = ae != null && (ae == CameraMetadata.CONTROL_AE_STATE_CONVERGED
+                            || ae == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED
+                            || ae == CameraMetadata.CONTROL_AE_STATE_LOCKED);
+                    boolean timeout = started != 0 && SystemClock.elapsedRealtime() - started > 1200;
+                    if ((locked && aeOk) || timeout) {
+                        fired = true;
+                        takeStill(client, opened);
+                    }
+                }
+            }, handler);
+        } catch (CameraAccessException | IllegalStateException e) { takeStill(client, opened); }
+    }
+
+    private void takeStill(Client client, int expectedGeneration) {
+        if (current != client || activeClient != client || session == null) return;
+        if (generation != expectedGeneration) return;
+        if (stillReader == null) { client.pendingPreviewShots++; return; }
         try {
             CaptureRequest shot = request(CameraDevice.TEMPLATE_STILL_CAPTURE, stillReader.getSurface());
             session.capture(shot, new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req,
                                                       CaptureFailure failure) {
                     if (!paused && !lost) disconnect(client.socket);
+                }
+                @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest req,
+                                                         TotalCaptureResult result) {
+                    // Leave the locked state so continuous AF resumes for the preview.
+                    try {
+                        CaptureRequest.Builder cancel = builder(CameraDevice.TEMPLATE_PREVIEW);
+                        cancel.addTarget(reader.getSurface());
+                        cancel.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
+                        s.capture(cancel.build(), null, handler);
+                        s.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
+                    } catch (CameraAccessException | IllegalStateException e) { /* keep preview running */ }
                 }
             }, handler);
         } catch (CameraAccessException | IllegalStateException e) { lose(); }
