@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #include "log.h"
 #include "signals.h"
@@ -364,6 +365,104 @@ struct PlaneCopy {
   bool read[2];    // which source planes it reads
 };
 
+// For matching NV12 ranges the colour matrix is the identity. Each plane
+// samples only itself, with one pair of source indices per axis.
+struct Tap {
+  int lo, hi;
+  uint32_t weight;
+};
+
+std::vector<Tap> taps(int64_t pos, int64_t step, int count, int size) {
+  std::vector<Tap> result;
+  result.reserve(count);
+  for (int i = 0; i < count; ++i, pos += step) {
+    int at = int(pos >> 16);
+    result.push_back({std::clamp(at, 0, size - 1), std::clamp(at + 1, 0, size - 1), uint32_t(pos >> 8) & 255});
+  }
+  return result;
+}
+
+struct YuvCopy {
+  const PlaneCopy& plane;
+  std::vector<Tap> x, y;
+};
+
+template <int channels, bool turn>
+void yuv_rows(void* ctx, int first, int last) {
+  const auto& job = *static_cast<const YuvCopy*>(ctx);
+  const PlaneCopy& c = job.plane;
+  const Plane& src = c.s->pl[c.plane];
+  const Plane& dst = c.d->pl[c.plane];
+  // Work in source orientation so sample()'s horizontal rounding always
+  // precedes the vertical blend. The pool divides up destination rows.
+  const int x0 = turn ? first : 0, x1 = turn ? last : int(job.x.size());
+  const int y0 = turn ? 0 : first, y1 = turn ? int(job.y.size()) : last;
+  constexpr int tile = 32;
+  for (int base = x0; base < x1; base += tile) {
+    const int n = std::min(tile, x1 - base);
+    // Adjacent source rows occupy opposite slots. Enlarging an image can
+    // reuse both horizontally filtered rows for several output lines.
+    uint16_t cache[2][tile * channels];
+    int tag[2] = {-1, -1};
+    auto line = [&](int sy) {
+      int slot = sy & 1;
+      if (tag[slot] != sy) {
+        const uint8_t* row = src.p + sy * src.stride;
+        for (int j = 0; j < n; ++j) {
+          const Tap& x = job.x[base + j];
+          for (int i = 0; i < channels; ++i) {
+            uint32_t v = row[x.lo * channels + i] * (256 - x.weight) + row[x.hi * channels + i] * x.weight;
+            cache[slot][j * channels + i] = (v * 257) >> 8;
+          }
+        }
+        tag[slot] = sy;
+      }
+      return cache[slot];
+    };
+    // A turn makes these columns in the destination. Write several at once
+    // to avoid a full stride between every pair of byte stores.
+    constexpr int group = turn ? 8 : 1;
+    for (int y = y0; y < y1; y += group) {
+      uint8_t column[group][tile * channels];
+      const int count = std::min(group, y1 - y);
+      for (int k = 0; k < count; ++k) {
+        const Tap& t = job.y[y + k];
+        const uint16_t* a = line(t.lo);
+        const uint16_t* b = line(t.hi);
+        uint8_t* out = turn ? column[k] : dst.p + (c.y0 + y) * dst.stride + (c.x0 + base) * channels;
+        for (int i = 0; i < n * channels; ++i)
+          out[i] = code8((a[i] * (256 - t.weight) + b[i] * t.weight) >> 8);
+      }
+      if (turn) {
+        for (int x = 0; x < n; ++x) {
+          uint8_t* dstrow = dst.p + (c.y0 + base + x) * dst.stride + (c.x0 + y) * channels;
+          for (int k = 0; k < count; ++k)
+            memcpy(dstrow + k * channels, column[k] + x * channels, channels);
+        }
+      }
+    }
+  }
+}
+
+void copy_yuv8(const PlaneCopy& c, int rows, bool turn) {
+  const Plane& src = c.s->pl[c.plane];
+  const Plane& dst = c.d->pl[c.plane];
+  const Walk& w = c.walk[c.plane];
+  const int width = c.x1 - c.x0;
+  if (w.dxx == 65536 && w.dyy == 65536 && !(w.x0 & 65535) && !(w.y0 & 65535) &&
+      w.x0 >= 0 && w.y0 >= 0 && (w.x0 >> 16) + width <= src.w && (w.y0 >> 16) + rows <= src.h) {
+    for (int y = 0; y < rows; ++y)
+      memcpy(dst.p + (c.y0 + y) * dst.stride + c.x0 * dst.bpe,
+             src.p + ((w.y0 >> 16) + y) * src.stride + (w.x0 >> 16) * src.bpe, width * src.bpe);
+    return;
+  }
+  YuvCopy job{c, taps(w.x0, turn ? w.dyx : w.dxx, turn ? rows : width, src.w),
+              taps(w.y0, turn ? w.dxy : w.dyy, turn ? width : rows, src.h)};
+  auto fn = turn ? (c.plane ? yuv_rows<2, true> : yuv_rows<1, true>)
+                 : (c.plane ? yuv_rows<2, false> : yuv_rows<1, false>);
+  Pool::run(rows, fn, &job);
+}
+
 void copy_rows(void* ctx, int first, int last) {
   const PlaneCopy& c = *static_cast<const PlaneCopy*>(ctx);
   const Image& s = *c.s;
@@ -472,7 +571,10 @@ void copy(const iosurface::Props& sp, const uint8_t* sbase, Rect from, const ios
       c.walk[spl] = {fixed(sx), fixed(sy), fixed(ex * ax * rx), fixed(ex * ay * ry), fixed(ey * bx * rx),
                      fixed(ey * by * ry)};
     }
-    Pool::run(y1 - c.y0, copy_rows, &c);
+    if (s.f.kind == Kind::kYuv8 && sp.pixel_format == dp.pixel_format && sbase != dbase)
+      copy_yuv8(c, y1 - c.y0, transform & kTurn);
+    else
+      Pool::run(y1 - c.y0, copy_rows, &c);
   }
 }
 

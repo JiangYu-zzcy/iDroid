@@ -250,6 +250,48 @@ int main() {
     expect(near(px, 200, 120, 60, 2), "BGRA to 420v and back keeps the colour");
   }
 
+  // Camera preview scales and turns NV12, while recording also copies it without a turn.
+  for (uint32_t fmt : {k420v, k420f}) {
+    const auto s = yuv(4, 4, fmt), d = yuv(8, 8, fmt);
+    std::vector<uint8_t> sm(s.alloc_size), dm(d.alloc_size, 0xab), copy(d.alloc_size, 0xcd);
+    for (int y = 0; y < 4; ++y)
+      for (int x = 0; x < 4; ++x)
+        sm[y * s.bytes_per_row + x] = 16 + 16 * x + 32 * y;
+    for (int i = 0; i < 4; ++i) {
+      uint8_t* uv = sm.data() + s.planes[1].offset + (i / 2) * s.planes[1].bytes_per_row + 2 * (i % 2);
+      uv[0] = 32 + 32 * i;
+      uv[1] = 192 - 16 * i;
+    }
+    scaler::copy(s, sm.data(), {0, 0, 4, 4}, d, dm.data(), {0, 0, 8, 8}, scaler::kTurn);
+    expect(dm[0] == 112 && dm[7 * d.bytes_per_row + 7] == 64 && dm[3 * d.bytes_per_row + 2] == 108,
+           "turned NV12 clamps the edges and interpolates luma");
+    const auto uv = d.planes[1].offset + 2 * d.planes[1].bytes_per_row + 2;
+    expect(dm[uv] == 104 && dm[uv + 1] == 156, "turned NV12 interpolates each chroma channel");
+    scaler::copy(d, dm.data(), {0, 0, 8, 8}, d, copy.data(), {0, 0, 8, 8}, 0);
+    bool kept = true;
+    for (int i = 0; i < 2; ++i) {
+      const auto& pl = d.planes[i];
+      for (uint64_t row = 0; row < pl.height; ++row) {
+        const auto at = pl.offset + row * pl.bytes_per_row;
+        kept = kept && !memcmp(&copy[at], &dm[at], 8) && copy[at + 8] == 0xcd;
+      }
+    }
+    expect(kept, "NV12 copy takes both planes and leaves row padding alone");
+    scaler::copy(s, sm.data(), {0, 0, 4, 4}, d, dm.data(), {0, 0, 8, 8}, 0);
+    expect(dm[3 * d.bytes_per_row + 2] == 68 && dm[uv] == 88 && dm[uv + 1] == 164,
+           "NV12 enlargement interpolates both planes without a turn");
+  }
+
+  {
+    const auto s = yuv(64, 130, k420v), d = yuv(130, 64, k420v);
+    std::vector<uint8_t> src(s.alloc_size), turned(d.alloc_size), back(s.alloc_size);
+    for (size_t i = 0; i < src.size(); ++i) src[i] = uint8_t(i * 37 + i / 64);
+    scaler::copy(s, src.data(), {0, 0, 64, 130}, d, turned.data(), {0, 0, 130, 64}, scaler::kTurn);
+    scaler::copy(d, turned.data(), {0, 0, 130, 64}, s, back.data(), {0, 0, 64, 130},
+                 scaler::kTurn | scaler::kMirrorX | scaler::kMirrorY);
+    expect(src == back, "NV12 quarter turn and inverse preserve both planes across partial tiles");
+  }
+
   // Scaling, the turn and the mirrors, on a picture whose left half is red, right half blue.
   {
     const iosurface::Props s = bgra(8, 4);
