@@ -57,11 +57,7 @@ struct Entry {
 int ncpu() { return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)); }
 int hwcap(unsigned long bit) { return (getauxval(AT_HWCAP) & bit) != 0 ? 1 : 0; }
 int hwcap2(unsigned long bit) { return (getauxval(AT_HWCAP2) & bit) != 0 ? 1 : 0; }
-int64_t memsize() {
-  struct sysinfo si;
-  sysinfo(&si);
-  return static_cast<int64_t>(si.totalram) * si.mem_unit;
-}
+int64_t memsize() { return static_cast<int64_t>(identity::memory_bytes()); }
 
 Value str(const char* s) { return {T::kStr, s}; }
 Value i32(int64_t v) { return {T::kI32, nullptr, v}; }

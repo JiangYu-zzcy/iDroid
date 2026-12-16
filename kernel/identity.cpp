@@ -3,6 +3,7 @@
 #include "identity.h"
 
 #include <fcntl.h>
+#include <sys/sysinfo.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -18,6 +19,7 @@ namespace {
 Identity g_id;
 bool g_loaded = false;
 unsigned g_scale = 3;
+uint64_t g_memory_limit = 0;
 
 void set(char* dst, size_t cap, const char* v) { snprintf(dst, cap, "%s", v); }
 
@@ -66,6 +68,19 @@ const Identity& get() {
 }
 
 unsigned display_scale() { return g_scale; }
+
+void configure_memory(const char* mib) {
+  char* end = nullptr;
+  unsigned long long v = strtoull(mib, &end, 10);
+  if (end && *end == 0 && v >= 512 && v <= 65536) g_memory_limit = v << 20;
+}
+
+uint64_t memory_bytes() {
+  struct sysinfo si {};
+  uint64_t total = sysinfo(&si) == 0 ? static_cast<uint64_t>(si.totalram) * si.mem_unit : 0;
+  if (g_memory_limit && (!total || g_memory_limit < total)) return g_memory_limit;
+  return total;
+}
 
 bool configure_display(const char* spec) {
   if (!phone()) return false;

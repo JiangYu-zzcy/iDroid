@@ -226,14 +226,7 @@ void processor_load(uint32_t* ticks, int count) {
     }
   }
 }
-uint64_t memsize() {
-  static const uint64_t cached = [] {
-    struct sysinfo si{};
-    sysinfo(&si);
-    return static_cast<uint64_t>(si.totalram) * si.mem_unit;
-  }();
-  return cached;
-}
+uint64_t memsize() { return identity::memory_bytes(); }
 
 uint64_t host_page_size() {
   static const uint64_t cached = [] {

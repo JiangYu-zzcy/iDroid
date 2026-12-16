@@ -25,6 +25,12 @@ struct Identity {
 bool configure_display(const char* spec);
 unsigned display_scale();
 
+// The memory the guest is told it has (hw.memsize, host_info, task limits): host RAM,
+// optionally capped by the app's --memory option (MiB) so a large phone is presented as
+// the 8 GB device its firmware profile describes.
+void configure_memory(const char* mib);
+uint64_t memory_bytes();
+
 // Read once a process, from the root set at start.
 const Identity& get();
 // Whether the root is a phone's (the firmware iDroid was made for), a watch's, or a Mac's.

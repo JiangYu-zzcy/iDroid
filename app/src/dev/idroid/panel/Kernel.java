@@ -108,6 +108,13 @@ final class Kernel {
         cmd.add(ikernel);
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
+        if (device.phone()) {
+            // Present an 8 GB phone: large Android phones otherwise expose the host's
+            // 12 GB and iOS sizes its caches, jetsam limits and pressure responses for a
+            // device this firmware profile is not.
+            cmd.add("--memory");
+            cmd.add("8192");
+        }
         // The panel and the speaker on sockets in the app's own directory, not TCP ports on
         // 127.0.0.1 that any program on the phone could connect to (#1521) or already hold
         // (#114). --panel-port in ikernel.args opens TCP too, for tools/panel.py.
