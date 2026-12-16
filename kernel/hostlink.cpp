@@ -34,6 +34,7 @@
 #include "battery.h"
 #include "sensors.h"
 #include "log.h"
+#include "panel_reader.h"
 #include "pidfd.h"
 #include "shm.h"
 #include "torch.h"
@@ -75,7 +76,6 @@ constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
 constexpr uint32_t kCursorOptInMagic = 0x55434449;  // 'IDCU'
 constexpr uint32_t kSensorRateMagic = 0x52534449;  // 'IDSR'
 constexpr uint32_t kSensorMagic = 0x4e534449;      // 'IDSN'
-constexpr uint32_t kDeviceMotionMagic = 0x4d444449;  // 'IDDM'
 constexpr uint32_t kStylusAttrMagic = 0x41504449;    // 'IDPA'
 constexpr uint32_t kStylusMagic = 0x4e504449;        // 'IDPN'
 
@@ -114,33 +114,15 @@ bool write_all(int fd, const void* p, size_t n) {
   return true;
 }
 
-bool read_all(int fd, void* p, size_t n) {
-  uint8_t* b = static_cast<uint8_t*>(p);
-  while (n) {
-    ssize_t r = recv(fd, b, n, 0);
-    if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) return false;
-    b += r;
-    n -= static_cast<size_t>(r);
-  }
-  return true;
-}
-
 // Reads the client's input until it closes the connection.
 void* touch_main(void* arg) {
   PanelClient* client = static_cast<PanelClient*>(arg);
   const int fd = client->fd;
-  uint8_t pkt[20];
-  size_t have = 0;
+  PanelReader reader;
+  auto receive = [fd](uint8_t* p, size_t n) { return recv(fd, p, n, 0); };
   uint64_t at = 0;  // when the client's touches happened, as it last said
   float pen_pressure = 0.f, pen_altitude = 0.f, pen_azimuth = 0.f;
-  while (true) {
-    ssize_t r = recv(fd, pkt + have, sizeof pkt - have, 0);
-    if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) break;
-    have += static_cast<size_t>(r);
-    if (have < sizeof pkt) continue;
-    have = 0;
+  while (const uint8_t* pkt = reader.next(receive)) {
     uint32_t magic, w[4];
     memcpy(&magic, pkt, 4);
     memcpy(w, pkt + 4, 16);
@@ -171,11 +153,8 @@ void* touch_main(void* arg) {
       memcpy(&in.z, &w[3], 4);
       in.time_ns = at;
     } else if (magic == kDeviceMotionMagic) {
-      uint8_t rest[28];
-      if (!read_all(fd, rest, sizeof rest)) break;
       in.kind = Input::kDeviceMotion;
-      memcpy(in.motion, w, 16);
-      memcpy(in.motion + 4, rest, 24);
+      memcpy(in.motion, pkt + 4, 40);  // 48-byte record: magic + 10 floats + padding
       in.time_ns = at;
     } else if (magic == kKeyMagic) {
       in.kind = Input::kKey;
