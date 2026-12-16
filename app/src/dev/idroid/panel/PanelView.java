@@ -188,9 +188,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         Display display = getDisplay();
         int hz = display == null ? 0 : Math.round(display.getRefreshRate());
         synchronized (lock) {
-            if (stats != null && stats == Kernel.stats && !stats.ended())
+            if (stats != null && stats == Kernel.stats && !stats.ended()) {
+                boolean hadFrame = stats.first >= 0;
                 stats.sample(android.os.SystemClock.elapsedRealtime(), DisplayLink.frames() + linkFrames - linkBaseline,
                         externalHolder == null ? hz : 0);
+                if (!hadFrame && stats.first >= 0)
+                    android.util.Log.i("iDroidBoot", "first frame +" + (stats.first - stats.start) + "ms");
+            }
         }
     }
 
@@ -1528,7 +1532,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             readyRedraw = next;
             long now = SystemClock.uptimeMillis();
             boolean wasUp = up(now);
-            if (isConnected && stats != null) stats.connection(android.os.SystemClock.elapsedRealtime());
+            if (isConnected && stats != null) {
+                boolean firstConnect = stats.connected < 0;
+                stats.connection(android.os.SystemClock.elapsedRealtime());
+                if (firstConnect)
+                    android.util.Log.i("iDroidBoot", "panel connected +" + (stats.connected - stats.start) +
+                            "ms (launched +" + (stats.launched < 0 ? -1 : stats.launched - stats.start) + "ms)");
+            }
             connected = isConnected;
             connectedAt = now;
             if (!isConnected) cursorVisible = false;
@@ -1560,7 +1570,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         synchronized (lock) {
             long now = SystemClock.uptimeMillis();
             boolean wasUp = up(now);
-            if (isReady && stats != null) stats.home(android.os.SystemClock.elapsedRealtime());
+            if (isReady && stats != null) {
+                boolean firstHome = stats.ready < 0;
+                stats.home(android.os.SystemClock.elapsedRealtime());
+                if (firstHome)
+                    android.util.Log.i("iDroidBoot", "home-ready +" + (stats.ready - stats.start) +
+                            "ms (launched +" + (stats.launched < 0 ? -1 : stats.launched - stats.start) +
+                            "ms, connected +" + (stats.connected < 0 ? -1 : stats.connected - stats.start) + "ms)");
+            }
             if (isReady && !ready) {
                 readyAt = now;
                 framesAtReady = framesSeen = DisplayLink.frames() + linkFrames;

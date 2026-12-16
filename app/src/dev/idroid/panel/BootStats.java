@@ -78,10 +78,7 @@ final class BootStats {
     synchronized void sample(long now, long count, int hz) {
         if (now <= since) return;
         if (count > frames) {
-            if (first < 0) {
-                first = now;
-                android.util.Log.i("iDroidBoot", "first frame +" + (first - start) + "ms");
-            }
+            if (first < 0) first = now;
             last = now;
         }
         if (now - since >= 500 && count >= frames) {
@@ -102,19 +99,10 @@ final class BootStats {
     }
 
     synchronized void connection(long now) {
-        if (connected < 0) {
-            connected = now;
-            android.util.Log.i("iDroidBoot", "panel connected +" + (connected - start) + "ms (launched +" +
-                    (launched < 0 ? -1 : launched - start) + "ms)");
-        }
+        if (connected < 0) connected = now;
     }
 
     synchronized void home(long now) {
-        if (ready < 0) {
-            ready = now;
-            android.util.Log.i("iDroidBoot", "home-ready +" + (ready - start) + "ms (launched +" +
-                    (launched < 0 ? -1 : launched - start) + "ms, connected +" +
-                    (connected < 0 ? -1 : connected - start) + "ms)");
-        }
+        if (ready < 0) ready = now;
     }
 }

@@ -214,6 +214,7 @@ final class Kernel {
                 boot.gpu = requestsGpu;
                 boot.serviceGpu = gpu.contains("--gpu-only");
             }
+            Log.i("iDroidBoot", "ikernel launched +" + (boot.launched - boot.start) + "ms");
             ExitReport.watch(c, process);
             activeMacPanelSpec = macPanelSpec;
             saveMacPanelSpec(c, macPanelSpec);
