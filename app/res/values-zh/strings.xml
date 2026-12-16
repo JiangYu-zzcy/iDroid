@@ -203,6 +203,9 @@
     <string name="settings_nav_bar">安卓导航栏</string>
     <string name="settings_nav_bar_on">始终显示在屏幕下方，从底部边缘上滑总是交给 iOS</string>
     <string name="settings_nav_bar_off">隐藏；从底部边缘滑动可能会让它重新出现</string>
+    <string name="settings_status_room">为安卓状态栏下拉留出空间</string>
+    <string name="settings_status_room_on">顶部留出一条给安卓，从 iOS 顶部边缘开始的滑动和点按更不容易被安卓抢走</string>
+    <string name="settings_status_room_off">画面铺满到顶部边缘；安卓的状态栏下拉可能抢走那里的滑动和点按</string>
     <string name="location_access">Android 定位权限</string>
     <string name="location_allowed">已允许。还需在客体系统中为各应用授权。</string>
     <string name="location_denied">未允许。如需在地图中定位，请点按此处，进入“权限 → 位置信息”，允许仅在使用 iDroid 时访问。</string>

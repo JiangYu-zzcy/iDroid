@@ -340,6 +340,13 @@ public final class SettingsActivity extends Activity {
                         prefs.edit().putBoolean(MainActivity.NAV_BAR, checked).apply();
                         button.post(this::render);
                     });
+            boolean room = prefs.getBoolean(MainActivity.STATUS_ROOM, false);
+            ui.switchRow(g, getString(R.string.settings_status_room),
+                    getString(room ? R.string.settings_status_room_on : R.string.settings_status_room_off), room,
+                    (button, checked) -> {
+                        prefs.edit().putBoolean(MainActivity.STATUS_ROOM, checked).apply();
+                        button.post(this::render);
+                    });
         }
         if (current == Device.WATCH) {
             // On a wrist by default: a watch on its charger shows Nightstand mode when left alone.
