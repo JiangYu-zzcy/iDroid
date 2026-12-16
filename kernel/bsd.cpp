@@ -1570,7 +1570,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       net_lo_closed(lo);
       return r;
     }
-    case B_lseek: return host(lseek(static_cast<int>(a[0]), static_cast<off_t>(a[1]), static_cast<int>(a[2])));
+    case B_lseek: {
+      // Darwin unistd.h assigns SEEK_HOLE and SEEK_DATA in the opposite order to Linux.
+      int whence = static_cast<int>(a[2]);
+      if (whence == 3) whence = SEEK_HOLE;
+      else if (whence == 4) whence = SEEK_DATA;
+      return host(lseek(static_cast<int>(a[0]), static_cast<off_t>(a[1]), whence));
+    }
     // Guarded descriptors (path, guard*, guardflags, flags, mode): the guard only makes
     // misuse of the fd fatal, so they are plain descriptors here.
     case B_change_fdguard_np: {
