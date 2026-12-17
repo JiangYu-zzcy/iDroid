@@ -61,13 +61,6 @@ static BOOL idroid_graph_add_error_hook(id self, SEL cmd, id node, void **error)
             node ? object_getClassName(node) : "(nil)", __builtin_return_address(0));
   return idroid_graph_add_error(self, cmd, node, error);
 }
-static id idroid_bw_alloc(id self, SEL cmd, void *zone) {
-  (void)cmd;
-  (void)zone;
-  if (idroid_camera_debug())
-    fprintf(stderr, "idroid-alloc %s\n", class_getName(self));
-  return class_createInstance(self, 0);
-}
 static void idroid_install_camera_hooks(void) {
   static int done = 0;
   if (done) return;
@@ -98,10 +91,6 @@ static void idroid_install_camera_hooks(void) {
     idroid_graph_add_error = (void *)method_getImplementation(addError);
     method_setImplementation(addError, (IMP)idroid_graph_add_error_hook);
   }
-  Class node = objc_getClass("BWNode");
-  if (node)
-    class_addMethod(object_getClass(node), sel_registerName("allocWithZone:"),
-                    (IMP)idroid_bw_alloc, "@@:^v");
 }
 __attribute__((constructor)) static void idroid_provider_ctor(void) {
   idroid_install_camera_hooks();
@@ -454,11 +443,11 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   NSDictionary *previewConfiguration =
       @{@"Width" : @(state->previewWidth),
         @"Height" : @(state->previewHeight),
-        @"PixelFormat" : @0x34323076};
+        @"PixelFormat" : @0x34323066};
   NSDictionary *stillConfiguration =
       @{@"Width" : @(state->width),
         @"Height" : @(state->height),
-        @"PixelFormat" : @0x34323076};
+        @"PixelFormat" : @0x34323066};
   NSDictionary *depthConfiguration =
       @{@"Width" : @(state->previewWidth),
         @"Height" : @(state->previewHeight),
@@ -528,7 +517,7 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   }
   if (CFEqual(k, CFSTR("SupportedFormatsArray"))) {
     CMFormatDescriptionRef fmt = NULL;
-    CMVideoFormatDescriptionCreate(NULL, 0x34323076, state->width, state->height, NULL, &fmt);
+    CMVideoFormatDescriptionCreate(NULL, 0x34323066, state->width, state->height, NULL, &fmt);
     NSDictionary *previewOutput = @{
       @"NativeWidth" : @(state->previewWidth),
       @"NativeHeight" : @(state->previewHeight),
@@ -821,8 +810,18 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
         // FigCaptureMetadataUtilities and the Live Photo JPEG compressor read these
         // from every sample buffer; without them the still metadata conversion and
         // BWIrisStagingNode's intermediate JPEG both fail.
+        // BWExposureAnalyticsMonitor, FigMotionProcessingUtilities and FigIrisAutoTrimmer
+        // read these from every sample buffer. A zero-sample FigISPMotionData (8-byte
+        // header, sampleCount at offset 4) satisfies the motion walkers and lets Live
+        // Photo trimming record the movie instead of dropping it.
+        static const uint8_t noMotion[8] = {0};
         metadata[@"StillImageProcessingFlags"] = @0;
         metadata[@"StillImageSceneFlags"] = @0;
+        metadata[@"ISPMotionData"] = [NSData dataWithBytes:noMotion length:sizeof(noMotion)];
+        metadata[@"ISPMotionDataGroupDelay"] = @0;
+        metadata[@"FNumber"] = @1.6;
+        metadata[@"LensFNumber"] = @1.6;
+        metadata[@"FocalLength"] = @5.84;
         if (pendingMetadata) [metadata addEntriesFromDictionary:pendingMetadata];
         for (NSDictionary *output in outputs) {
           int kind = [output[@"Kind"] intValue];
