@@ -57,16 +57,16 @@ static void idroid_hook_getter(const char *clsname, const char *selname) {
 static BOOL (*idroid_graph_add_error)(id, SEL, id, void **);
 static BOOL idroid_graph_add_error_hook(id self, SEL cmd, id node, void **error) {
   if (idroid_camera_debug())
-    fprintf(stderr, "idroid-graph addNode: %s\n",
-            node ? object_getClassName(node) : "(nil)");
+    fprintf(stderr, "idroid-graph addNode: %s caller=%p\n",
+            node ? object_getClassName(node) : "(nil)", __builtin_return_address(0));
   return idroid_graph_add_error(self, cmd, node, error);
 }
-static void idroid_graph_add_hook(id self, SEL cmd, id node) {
+static id idroid_bw_alloc(id self, SEL cmd, void *zone) {
+  (void)cmd;
+  (void)zone;
   if (idroid_camera_debug())
-    fprintf(stderr, "idroid-graph addNode(no error): %s\n",
-            node ? object_getClassName(node) : "(nil)");
-  typedef void (*AddFn)(id, SEL, id);
-  ((AddFn)idroid_graph_add_error)(self, cmd, node);
+    fprintf(stderr, "idroid-alloc %s\n", class_getName(self));
+  return class_createInstance(self, 0);
 }
 static void idroid_install_camera_hooks(void) {
   static int done = 0;
@@ -98,11 +98,10 @@ static void idroid_install_camera_hooks(void) {
     idroid_graph_add_error = (void *)method_getImplementation(addError);
     method_setImplementation(addError, (IMP)idroid_graph_add_error_hook);
   }
-  Method add = class_getInstanceMethod(graph, sel_registerName("addNode:"));
-  if (add) {
-    // The fallback above calls the original addNode:error: if called with no error argument is wrong;
-    // only keep this when the method truly exists separately, which CMCapture does not use here.
-  }
+  Class node = objc_getClass("BWNode");
+  if (node)
+    class_addMethod(object_getClass(node), sel_registerName("allocWithZone:"),
+                    (IMP)idroid_bw_alloc, "@@:^v");
 }
 __attribute__((constructor)) static void idroid_provider_ctor(void) {
   idroid_install_camera_hooks();
@@ -1078,6 +1077,7 @@ static const struct Table dev_table = {NULL, &dev_base, device_methods};
 int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
                            CFTypeRef *out) {
   (void)deviceID;
+  idroid_install_camera_hooks();
   NSDictionary *profile = [NSDictionary dictionaryWithContentsOfFile:
       @"/System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"];
   NSMutableArray *streams = [NSMutableArray array];
