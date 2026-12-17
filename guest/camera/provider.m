@@ -7,6 +7,7 @@
 #include <CoreMedia/CMSync.h>
 #include <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -25,6 +26,87 @@
 // own depth instead of growing into a multi-second queue.
 volatile long long idroidPreviewProduced = 0;
 volatile long long idroidPreviewConsumed = 0;
+
+// CMCapture graph construction on an iPhone without Apple's Neural Engine. A few
+// nodes (SmartStyle, TextureStyle, the responsive-shutter raw ring) are created from
+// capabilities that default to on for this profile; their initializers fail here and
+// BWGraph then throws "Can't add a nil node" while adding the node. Answer those
+// getters as disabled, and log graph additions while the camera diagnostics flag is on.
+static int idroid_camera_debug(void) {
+  return access("/private/var/mobile/Media/iDroidCameraPerf", F_OK) == 0;
+}
+static long idroid_return_zero(id self, SEL cmd) {
+  (void)self;
+  (void)cmd;
+  return 0;
+}
+static void idroid_hook_getter(const char *clsname, const char *selname) {
+  Class c = objc_getClass(clsname);
+  if (!c) {
+    if (idroid_camera_debug()) fprintf(stderr, "idroid-camera hook: class %s missing\n", clsname);
+    return;
+  }
+  Method m = class_getInstanceMethod(c, sel_registerName(selname));
+  if (!m) {
+    if (idroid_camera_debug()) fprintf(stderr, "idroid-camera hook: %s %s missing\n", clsname, selname);
+    return;
+  }
+  method_setImplementation(m, (IMP)idroid_return_zero);
+  if (idroid_camera_debug()) fprintf(stderr, "idroid-camera hook: %s %s -> 0\n", clsname, selname);
+}
+static BOOL (*idroid_graph_add_error)(id, SEL, id, void **);
+static BOOL idroid_graph_add_error_hook(id self, SEL cmd, id node, void **error) {
+  if (idroid_camera_debug())
+    fprintf(stderr, "idroid-graph addNode: %s\n",
+            node ? object_getClassName(node) : "(nil)");
+  return idroid_graph_add_error(self, cmd, node, error);
+}
+static void idroid_graph_add_hook(id self, SEL cmd, id node) {
+  if (idroid_camera_debug())
+    fprintf(stderr, "idroid-graph addNode(no error): %s\n",
+            node ? object_getClassName(node) : "(nil)");
+  typedef void (*AddFn)(id, SEL, id);
+  ((AddFn)idroid_graph_add_error)(self, cmd, node);
+}
+static void idroid_install_camera_hooks(void) {
+  static int done = 0;
+  if (done) return;
+  done = 1;
+  static const struct { const char *cls; const char *sel; } getters[] = {
+      {"FigCaptureSourceCommonSettings", "smartStyleRenderingVersion"},
+      {"FigCaptureSourceCommonSettings", "textureStyleRenderingVersion"},
+      {"FigCaptureSourceVideoFormat", "isSmartStyleRenderingSupported"},
+      {"FigCaptureSourceVideoFormat", "isTextureStyleSupported"},
+      {"FigCaptureSessionConfiguration", "smartStyleRenderingEnabled"},
+      {"FigCaptureSessionConfiguration", "smartStyleReversibilityEnabled"},
+      {"FigCaptureSessionConfiguration", "textureStyleEnabled"},
+      {"FigCaptureSessionParsedConfiguration", "smartStyleRenderingEnabled"},
+      {"FigCaptureSessionParsedConfiguration", "smartStyleReversibilityEnabled"},
+      {"FigCaptureSessionParsedConfiguration", "textureStyleEnabled"},
+      {"FigCapturePhotonicEngineSinkPipelineConfiguration", "responsiveShutterSupported"},
+      {"FigCaptureStillImageUnifiedBracketingSinkPipelineConfiguration", "responsiveShutterSupported"},
+  };
+  for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++)
+    idroid_hook_getter(getters[i].cls, getters[i].sel);
+  Class graph = objc_getClass("BWGraph");
+  if (!graph) {
+    done = 0;
+    return;
+  }
+  Method addError = class_getInstanceMethod(graph, sel_registerName("addNode:error:"));
+  if (addError && !idroid_graph_add_error) {
+    idroid_graph_add_error = (void *)method_getImplementation(addError);
+    method_setImplementation(addError, (IMP)idroid_graph_add_error_hook);
+  }
+  Method add = class_getInstanceMethod(graph, sel_registerName("addNode:"));
+  if (add) {
+    // The fallback above calls the original addNode:error: if called with no error argument is wrong;
+    // only keep this when the method truly exists separately, which CMCapture does not use here.
+  }
+}
+__attribute__((constructor)) static void idroid_provider_ctor(void) {
+  idroid_install_camera_hooks();
+}
 
 #define TORCH_DEVICE "/dev/idroid-torch"
 #define TORCH_REQUEST_MAGIC 0x52544449u /* 'IDTR' */
