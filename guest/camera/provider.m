@@ -443,11 +443,11 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   NSDictionary *previewConfiguration =
       @{@"Width" : @(state->previewWidth),
         @"Height" : @(state->previewHeight),
-        @"PixelFormat" : @0x34323066};
+        @"PixelFormat" : @0x34323076};
   NSDictionary *stillConfiguration =
       @{@"Width" : @(state->width),
         @"Height" : @(state->height),
-        @"PixelFormat" : @0x34323066};
+        @"PixelFormat" : @0x34323076};
   NSDictionary *depthConfiguration =
       @{@"Width" : @(state->previewWidth),
         @"Height" : @(state->previewHeight),
@@ -517,7 +517,7 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   }
   if (CFEqual(k, CFSTR("SupportedFormatsArray"))) {
     CMFormatDescriptionRef fmt = NULL;
-    CMVideoFormatDescriptionCreate(NULL, 0x34323066, state->width, state->height, NULL, &fmt);
+    CMVideoFormatDescriptionCreate(NULL, 0x34323076, state->width, state->height, NULL, &fmt);
     NSDictionary *previewOutput = @{
       @"NativeWidth" : @(state->previewWidth),
       @"NativeHeight" : @(state->previewHeight),
