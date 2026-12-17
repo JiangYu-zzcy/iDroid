@@ -818,6 +818,11 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, C
       @autoreleasepool {
         NSMutableDictionary *metadata = [NSMutableDictionary dictionary];
         metadata[@"PortType"] = (NSString *)port;
+        // FigCaptureMetadataUtilities and the Live Photo JPEG compressor read these
+        // from every sample buffer; without them the still metadata conversion and
+        // BWIrisStagingNode's intermediate JPEG both fail.
+        metadata[@"StillImageProcessingFlags"] = @0;
+        metadata[@"StillImageSceneFlags"] = @0;
         if (pendingMetadata) [metadata addEntriesFromDictionary:pendingMetadata];
         for (NSDictionary *output in outputs) {
           int kind = [output[@"Kind"] intValue];
